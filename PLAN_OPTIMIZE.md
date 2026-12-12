@@ -241,5 +241,66 @@ Similarity of same-named functions (1.00 = identical text): `_validate_startup` 
 - [ ] D5 review the VM tests rule by rule
 
 
+## Reliability pass (done)
+
+Reviewed: `pve.create_client` (and proxmoxer's backend), `ssh` / `ssh_session` (connect, run, collect, close), `bootstrap` (`_run`, mounts), `configure` (subprocesses, probes), `cli/main.py` (exit codes), file writes (`planfile`, `scaffold`, `run_import`), `remote`, signal handling.
+Run offline: `proxmox vm init` / `ct init` into bad directories, `ct validate` on invalid, binary, directory and missing files, `proxmox man` without `man` installed, and an inspection of proxmoxer 2.3.0's signature. Nothing was run against a node.
+
+### R1. Every API call has a fixed 5 second timeout (medium)
+- `pve.create_client` passes no `timeout`. proxmoxer 2.3.0's HTTPS backend defaults to `timeout=5` (confirmed from `Backend.__init__`), for connecting and reading, and nothing in the settings changes it.
+- A busy node, a large `cluster/resources`, or a call that works synchronously (config updates) can exceed 5 s. The result is a `ReadTimeout`, shown as `error: ... Read timed out`.
+- For a write this is the C4 situation again: the call may well have taken effect, the message does not say so, and nothing is retried or re-read.
+- Fix: pass an explicit timeout (for example connect 10 s, read 60 s) with `PROXMOX_API_TIMEOUT` to change it; retry GETs; for POST / PUT / DELETE say "may or may not have taken effect" and re-read before reporting.
+
+### R2. SIGTERM and SIGHUP skip all cleanup (medium)
+- There is no `signal` handling anywhere in `src/proxmox`. Ctrl-C is handled (`KeyboardInterrupt` -> `report_kept`, `finally` blocks, exit 130), but `kill`, a CI job cancel (SIGTERM) or a closed terminal (SIGHUP) ends the process at once.
+- `bootstrap._run_chroot`'s `finally: _unmount(...)` does not run, so the CT stays mounted and therefore locked (`CT is locked (mounted)`) until someone runs `pct unmount`. `Snapshots.run` does not name the snapshots that are kept, and `apply_plan` does not say how far it got.
+- Fix: install handlers for SIGTERM and SIGHUP in `cli.main.main` that raise the same exception Ctrl-C does (`KeyboardInterrupt`), with exit codes 143 / 129.
+
+### R3. A script that times out keeps running on the node (medium)
+- The bootstrap timeout is checked locally in `_collect`; on a timeout the channel is closed and `ShellError` is raised ("abandoned", as the docstring says). Nothing on the node limits the script: the commands are `systemd-nspawn ... sh -e -c` and `pct exec ...` with no `timeout`.
+- The `finally` then runs `pct unmount`, which fails while the script still uses the file system. That is only logged as a warning, so the CT stays mounted and locked while the abandoned script keeps writing into its root file system, unsupervised, after the tool has reported a failure.
+- `check_internet` already wraps `ping` in the node's `timeout` (exit status 124 is handled), so the pattern exists.
+- Fix: run bootstrap commands under `timeout -k 10 <seconds>` on the node and treat status 124 as the timeout. When `pct unmount` fails after a failed script, report it as an error with the command to run, not as a warning.
+
+### R4. File system errors end as "internal error", exit 2 (medium-low)
+- `user_errors()` has no `OSError`, so any I/O error that a command does not convert is reported as `internal error: ... (run with --debug for details)` with exit 2, which AGENTS.md reserves for bugs.
+- Confirmed: `proxmox vm init --name x /nonexistent/dir` gives `PermissionError`, `proxmox ct init --name x /proc/foo` gives `FileNotFoundError`, and `ct init --name x <a file>` gives `FileExistsError`; all exit 2.
+- By reading: `ct import` (`run_import`) uses `path.write_text` with no handler either, for an unwritable directory or a full disk.
+- Fix: convert at the source (`scaffold`, `run_import`) to `ConfigError("cannot write X: <reason>")`, and consider mapping `OSError` in `main` as a last resort to `error:` with exit 1.
+
+### R5. File writes can leave partial or unexpected files (low)
+- `run_import` and `scaffold_*` check `exists()` and then write. That is a race, and it follows symlinks: a dangling symlink at the target passes `exists()` and the write creates its target. Use exclusive creation (`open(path, "x")`, or `O_EXCL | O_NOFOLLOW`).
+- `scaffold_ct` writes `NAME.hcl` first and `infra/deploy.py` second; if the second write fails, `NAME.hcl` stays and a retry says "already exists". Write both to temporary names and move them into place, or remove what was written on failure.
+- `planfile.write_plan`: the temporary file `.<name>.XXXX` holds the whole plan, including a root password in the steps. If the process is interrupted between `mkstemp` and `os.replace` (Ctrl-C, SIGTERM, R2) the file stays behind. The error path's `os.unlink(temporary)` can also raise and hide the original error. Use `try / finally` with `contextlib.suppress(FileNotFoundError)`, catching `BaseException`.
+
+### R6. No keepalive on the SSH connection (medium-low)
+- Neither `PublicKeySession` nor `NodeShell` sets a keepalive (`set_keepalive` appears nowhere). If the connection goes half open (NAT timeout, laptop sleep, VPN switch) during a long script, `_collect` waits for output that never comes until the local deadline: the default is `bootstrap.SCRIPT_TIMEOUT` = 1800 s, up to `MAX_SCRIPT_TIMEOUT`.
+- Fix: `transport.set_keepalive(30)` after connecting, and treat a dead transport (`not transport.is_active()`) in `_collect` as a `ShellError` at once.
+
+### R7. Smaller items (low)
+- `configure.inventory_has_hosts` runs the user's inventory file in a subprocess with no timeout (a file that hangs hangs the command); `run_pyinfra` also has none, which is acceptable for an interactive deploy but should be documented.
+- `NodeShell` and `PublicKeySession` have no `close()`; sessions end with the process. Fine for a short-lived command, but a library user or a test that opens many shells leaks transports.
+- `ct exec` and `configure` return the inner command's exit status, which can be 1, 2 or 130, the same numbers the tool uses for errors, internal errors and interrupts. This is inherent to passing a status through; worth one sentence in the README.
+- Piping a large result to a command that exits early (`proxmox ct show ID | head`) was not tested here (it needs a node); `print` raises `BrokenPipeError`, which `main` would report as an internal error. Handle `BrokenPipeError` in `main` (exit quietly, as `ls | head` does).
+
+### What held up
+- Exit codes: 0 / 1 / 2 / 130 as documented; user errors are `error: ...` with control characters made safe (`sanitize`); invalid, binary, directory and missing config files all give a clear `error:` and exit 1 (tested).
+- A missing `man` or `ssh` is a `ConfigError` with a clear message (`run_man`, `run_local`); both were tested or read.
+- Every SSH command has a timeout (default 120 s); `proxmox check` uses 30 s; the connect timeout is 10 s; the ping in the CT is limited to 30 s on the node.
+- Waits take a `Timing` and are bounded (`wait_until`, `wait_until_online`, the stop / gone waits), and they never sleep in tests.
+- Plan files and the plan key are created with restrictive modes; `write_plan` replaces the target atomically.
+- `Snapshots.run` names kept snapshots on every failure path it can see (status or exception, including `KeyboardInterrupt`).
+
+### Fix checklist (not started)
+- [ ] R1 API timeout setting, retry GETs, wording for writes
+- [ ] R2 SIGTERM / SIGHUP handlers
+- [ ] R3 node-side `timeout` for bootstrap scripts; unmount failure is an error
+- [ ] R4 `OSError` -> `ConfigError` (scaffold, import) and a catch-all in `main`
+- [ ] R5 exclusive creation, atomic scaffold, temp-file cleanup in `write_plan`
+- [ ] R6 SSH keepalive and dead-transport detection
+- [ ] R7 smaller items, `BrokenPipeError`
+
+
 ## Still to analyse
-Reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+Test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
