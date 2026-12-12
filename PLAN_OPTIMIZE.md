@@ -126,5 +126,66 @@ Not reviewed: `ct_model.diff_config` / `complete_with_defaults` and the `*_param
 - [ ] C6 stateful fake and convergence test
 
 
+## Concurrency pass (done)
+
+Reviewed: `ssh.WRITE_SCRIPT` / `write_ct_config`, `ct_raw` (sections), `snapshot` (names, ownership, `run`), `bootstrap._run_chroot` (mount / unmount), `power`, `destroy`, `cli.commands.run_destroy` / `run_power` / `run_rollback`, `planfile` (key and file writes), `ct_params` (slots, resize).
+Everything below is from reading; nothing was run. There is no lock of this tool's own anywhere (`grep` finds `flock` only in the raw-config write script), so everything depends on Proxmox's own locks and on the digest checks.
+
+### K1. A concurrent change can be overwritten, because of C1 (medium)
+- New mount points and networks take their slot (`free_slot("mp"/"net")`) from the state read at plan time. If another run or an admin fills that slot before the config update, Proxmox's digest check is what should stop the write.
+- With snapshots on (the default) `_with_fresh_digest` replaces that digest (see C1), so the update goes through and replaces the other entry. Proxmox may keep the old volume as `unusedN`, but the guest's config is no longer what the other party set.
+- Same for `delete` lists computed against plan-time state.
+- Fix: C1. The check for a slot that is taken is also cheap to repeat just before the call.
+
+### K2. Proxmox's guest locks become hard failures with no wait (medium-low)
+- While another task holds the guest's `lock:` (backup, snapshot, rollback, migrate, or a second run of this tool), `PUT config`, snapshot create / delete and power calls fail with Proxmox's "is locked" message. `run_task` passes it on as `ApplyError`, and the apply stops half way (see C4: no retries).
+- This tool itself creates snapshots around every step, so a scheduled backup that overlaps an apply is a realistic trigger.
+- Fix: treat "is locked" as transient: poll the guest's `lock` up to a limit, then retry the call once or twice; name the lock holder (`lock: backup`) in the message.
+
+### K3. Raw SSH writes ignore the guest's `lock:` (medium-low)
+- `WRITE_SCRIPT` takes the flock (`/run/lock/lxc/pve-config-<vmid>.lock`, the file Proxmox uses) and checks the content digest, so a concurrent read-modify-write by Proxmox cannot interleave with the write. It does not check whether the config's main section has `lock: backup|snapshot|rollback|migrate`, which the API refuses to override.
+- A raw `lxc.*` / `devN` edit can therefore land in the middle of a snapshot rollback or a backup.
+- Fix: inside the locked script, refuse to write when the main section has a `lock:` line (exit status of its own, reported as "locked by <value>").
+
+### K4. `ct rollback` picks the newest snapshot, which may be another run's (low)
+- Without `-s` it rolls back to `names[-1]`. During a concurrent apply that is the transient `proxmox-<stamp>-<n>` snapshot of the other run, which the other run will also try to delete.
+- The confirmation names the snapshot but not its description or age.
+- Fix: show the description (`proxmox-cli: before ...`) and age in the question; refuse (or warn) when the config has a `lock:` or when the newest snapshot is younger than a minute.
+
+### K5. Destroy acts on a different disk list than the user confirmed (low)
+- `run_destroy` lists the disks from the config, asks, and then sends `DELETE`. A disk added in between (by anyone) is destroyed with the guest and was never shown. Proxmox's delete call has no digest parameter.
+- Fix: read the config again right before the `DELETE` and stop if the disk list differs.
+
+### K6. The plan key can be seen half created (low)
+- `load_or_create_key` creates the file with `O_EXCL` and then writes the 32 bytes. A second process that reads it in between sees an empty file and fails with "the plan key is damaged ... remove it to make a new one", which invites deleting a key that is about to be valid.
+- Fix: write to a temporary file with mode 0600 and `os.link` / `rename` it into place; the file is then either absent or complete.
+
+### K7. Snapshot names are unique per second, not per run (low)
+- The name is `proxmox-<local time>-<counter>`. Two runs on one guest within the same second collide on the first name; the second run fails cleanly before changing anything, so nothing is lost. In local time, the hour repeated at the end of daylight saving time can also repeat a name, which matters only if an old kept snapshot exists.
+- Fix: UTC and a short random suffix.
+
+### K8. Two overlapping tool runs on one guest are not stopped, only mostly harmless (informational)
+- Nothing prevents two `apply`, `configure` or `power` runs on the same guest. Updates use absolute values (resize sizes, option values), so repeating one is idempotent, and a second create fails when the ID is taken; that is why the overlap is mostly harmless.
+- Two `ct configure` runs start two pyinfra processes against the same CT, and nothing orders them.
+- Option: a per-guest advisory lock on the node (`flock` on a file next to Proxmox's, held over SSH, or Proxmox's own `lock` field) taken for the whole apply. Costs an SSH login for API-only users, so probably not worth it unless K2 and K1 are fixed first.
+
+### What held up
+- Raw config writes: flock on Proxmox's own lock file, content digest check, temp file plus `mv`; edits stay in the main section (`[snapshot]` and `[pve:pending]` sections are never touched).
+- Only snapshots this run made are removed; a concurrent run's snapshots are left alone.
+- `bootstrap` mounts and unmounts safely: a failed `pct mount` (the CT is locked by another run) raises before the `try`, so its `finally` never unmounts somebody else's mount.
+- Power commands and `destroy` read the guest's own state, refuse a running guest or a wrong kind, and wait for the real final state.
+- Plan files are written atomically (temp file plus `os.replace`), so a reader never sees a partial diff file.
+
+### Fix checklist (not started)
+- [ ] K1 see C1
+- [ ] K2 wait and retry on guest locks
+- [ ] K3 refuse raw writes while `lock:` is set
+- [ ] K4 rollback prompt shows description and age
+- [ ] K5 re-read the disk list before `DELETE`
+- [ ] K6 atomic key creation
+- [ ] K7 snapshot name uniqueness
+- [ ] K8 decide whether a per-guest lock is wanted
+
+
 ## Still to analyse
-Concurrency, CT/VM duplication, reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+CT/VM duplication, reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
