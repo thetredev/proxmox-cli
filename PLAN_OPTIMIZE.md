@@ -302,5 +302,52 @@ Run offline: `proxmox vm init` / `ct init` into bad directories, `ct validate` o
 - [ ] R7 smaller items, `BrokenPipeError`
 
 
+## Test quality pass (done)
+
+Method:
+- Mutation experiment: 20 hand-picked one-line bugs in security- and correctness-critical code (signature check, drift check, step validation, redaction, TLS origin rule, task status, snapshot removal, digest refresh, destroy guards, SSH host keys, terminal escapes, secret sources, ...) applied one at a time to a throw-away copy of the repository (`/tmp`, removed afterwards; the working tree was never touched), each followed by `pytest --no-cov -x` (no end-to-end tests, as AGENTS.md requires; the suite takes about 30 s: 4,288 passed, 166 skipped).
+- A scan of the test files with `ast` (assertions, `pytest.raises` without `match`), a read of `FakeApi`, and a rule-by-rule look at `test_vm_validation.py`.
+- The sample is small and chosen by me, so the score is a signal, not a measurement. Nothing was run against a node.
+
+Result: 19 of 20 mutants were killed, by a test that names the behaviour (for example `test_a_changed_node_stops_the_apply_without_force`, `test_the_script_refuses_a_file_that_changed`). The one that survived is T1.
+
+### T1. The `..` guard in `step_problem` is untested, in both kinds (medium)
+- `if ".." in below.split("/")` in `ct_params.step_problem` and in `vm_params.step_problem` can be replaced by `if False` and all 4,288 tests still pass (checked for each copy separately).
+- It matters: the firewall step shapes accept any name (`firewall/aliases/[^/]+`, `firewall/ipset/[^/]+/[^/]+(?:/[0-9]+)?`), and `firewall/ipset/../..` and `firewall/aliases/..` both fullmatch a shape (checked). urllib3 removes dot segments from a URL path (`parse_url` turns `.../lxc/100/firewall/ipset/../..` into `/api2/json/nodes/pve/lxc/100/`), so without the guard a forged `DELETE` step would be sent to `nodes/<node>/lxc/<id>/`, the call that destroys the CT. With the guard, the three paths I tried are refused.
+- So the only defence against that is a line no test notices. This ties into security finding 1 and D1.
+- Fix: parametrised tests of `step_problem` (both kinds) with `..` in each shape's position, `%2e%2e`, a double slash and an empty segment; and a direct test that each firewall step shape rejects them. Do this before refactoring `step_problem` (D1).
+
+### T2. The fakes cannot tell a wrong call from a right one (medium)
+- `FakeApi` answers every write with `None` (or a canned value) whatever the path or parameters, has no state, no digest lock, no guest `lock:` and no task queue. A step with a wrong parameter name or format passes every unit test; only the end-to-end lab, which is developer-only, would see Proxmox reject it.
+- This is the same gap as C6 (no unit test of plan -> apply -> plan) seen from the test side.
+- Fix: a stateful `FakeApi` (apply writes to its stored config, honour `digest`, reject parameters that are not in the real API's schema, an optional `lock:`) shared by the CT and VM tests. It would also make C1, K1, K2 and K3 testable.
+
+### T3. Some tests pin behaviour that this plan calls a bug (low, but it will bite)
+- `test_snapshot.py::test_every_step_of_an_update_is_guarded_and_the_digest_follows_the_snapshot` asserts that the digest is refreshed after the snapshot (it killed the mutant that removed that). That is exactly C1. The fix for C1 has to change this test on purpose; expect it to fail, and write the new expectation (compare before the snapshot, then refresh) first.
+- Likewise, any fix for R4 (exit codes for I/O errors), R2 (signals) and R1 (timeouts) needs new tests: today none covers them (no test sends a signal, none asserts the exit status of `init` into an unwritable directory, none asserts the timeout passed to proxmoxer).
+
+### T4. Assertion style (low)
+- By `ast`: 1,988 test functions; 315 have no direct `assert`. Sampled ones are helper-based (`assert_invalid(...)`, `invalid(...)`, `assert_valid`) or "must not raise" tests, so this is mostly fine.
+- 70 of 375 `pytest.raises` have no `match` (most in `test_configure.py` 17, `test_apply.py` 14, `test_power.py` 5). Several are `StateChangedError` / `ApplyError`; they pass for any message of that type. Check that each has a follow-up assertion on the message or the state, and add `match` where it has none.
+- Some table rows match loosely (`"storage"`, `"size"`, `"vlan_tag"` in `test_vm_validation.py`), so a row passes for any message that contains the word.
+
+### T5. D5 revisited: the VM validation tests are less thin than the file sizes suggested (informational)
+- `vm_validation.py` has 6 raise sites of its own; the rest goes through `validation_common`, which the CT tests cover. `test_vm_validation.py` is table-driven with message matches (top level, blocks, disks, networks, duplicates), and every VM option is exercised by `snippet.hcl`.
+- D5 can be downgraded to "the loose `match` strings in T4", unless D1 moves more rules out of the VM module (which makes this better, not worse).
+
+### What held up
+- Security- and convergence-critical behaviour is well pinned: signature, drift, step method and destroy guards, snapshot ownership, redaction, TLS origin rule, SSH host keys, terminal escapes and secret sources each have a test that fails when the code is broken (19 of 20).
+- The tests are deterministic: autouse guards forbid real clients, sockets and sleeping, so a failure is not flaky.
+- The coverage gate (98, at 100 % lines and branches) plus schema-exhaustiveness tests (`assert_uses_every_schema_option`, `test_schema.py`) keep new options from being added without tests.
+- The end-to-end suite is large and organised by risk (snapshots, command paths, `--hcl`, VMs); AGENTS.md names what is not yet run (VM power commands, VM snapshot / rollback).
+
+### Fix checklist (not started)
+- [ ] T1 tests for `..` and other path tricks, both kinds (first, it is cheap)
+- [ ] T2 stateful `FakeApi` (also unblocks C6, C1, K1-K3)
+- [ ] T3 write the new expectations before changing C1, R1, R2, R4
+- [ ] T4 add `match` / follow-up assertions; tighten loose table rows
+- [ ] T5 re-check D5 after D1
+
+
 ## Still to analyse
-Test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+Dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
