@@ -71,5 +71,60 @@ Each fix needs tests, README / `configs/ct.hcl` / AGENTS.md updates and `gen/gen
 - [ ] 4 secret sources
 - [ ] 5 smaller items
 
+## Correctness and convergence pass (done)
+
+Reviewed: `apply` (drift, replan, steps), `workflow` (rounds, bootstrap, boot, configure), `snapshot`, `tasks`, `plan` (`_plan_create`, `_plan_update`, `preview_selection`), `ct_state.read_ct`, `power`, `destroy`, `cli.commands.run_destroy` / `run_power`.
+Not reviewed: `ct_model.diff_config` / `complete_with_defaults` and the `*_params` builders in depth (a per-option convergence check needs a stateful fake, see C6). Everything below is from reading; nothing was run.
+
+### C1. The optimistic lock is replaced by a fresh digest before every guarded step (medium)
+- `apply._verified_plan` reads the guest at the start and `_with_current_digest` puts that `api_digest` into the config update, so Proxmox rejects the write if someone changed the config since.
+- With snapshots on (the default), `_run_guarded` -> `_with_fresh_digest` overwrites that digest with whatever the config has right now, after the snapshot (the snapshot itself changes the digest, which is why it re-reads).
+- So anything changed between the drift check and the snapshot is accepted silently. The window is the time of earlier steps plus snapshot creation.
+- Fix: read the digest before taking the snapshot and compare it with the stored one (fail with `StateChangedError` on a mismatch); only then take the post-snapshot digest.
+- The same holds for the firewall and device steps, which carry no digest at all (`firewall_steps`); raw `lxc` writes use their own SHA-256 lock and are fine.
+
+### C2. A failed snapshot removal is reported as a failed step (medium-low)
+- `Snapshots._around` deletes the snapshot after a successful change. If the delete task fails, the `ApplyError` surfaces inside `apply_plan`'s step loop, which says "step N failed: cannot remove snapshot ...; N-1 earlier step(s) were applied".
+- Step N did succeed, the remaining steps are not run, and the message understates what changed. In nested mode `Snapshots.finish` can fail the same way after everything succeeded, giving exit 1 for a fully applied plan.
+- Fix: catch removal errors in `_around` / `finish`, keep the snapshot in `kept`, warn, and carry on.
+
+### C3. A snapshot can leak on interruption or a task timeout (low)
+- `_around` appends to `kept` only after `create` returns. Ctrl-C or a `wait_for_task` timeout while the snapshot task runs leaves a snapshot that is neither removed nor named by `report_kept`.
+- Fix: record the name before the POST (and drop it again if Proxmox reports that nothing was created), or list `proxmox-<stamp>-*` snapshots in `report_kept`.
+
+### C4. No retries anywhere; one failed poll aborts the apply (medium-low)
+- `tasks.wait_for_task` turns a single failing `tasks/<upid>/status` request (network blip, 5xx, proxy timeout) into `ApplyError`, while the Proxmox task keeps running. The apply reports the step as failed and stops, snapshots stay, and the guest ends up in a state nobody planned.
+- `grep` finds no retry logic in `src/proxmox`.
+- A task timeout has the same shape: "did not finish" is reported although the task may complete later.
+- Fix: retry transient poll errors a few times within the task timeout, and say "may still be running" in the timeout message.
+
+### C5. Smaller items (low)
+- `_next_vmid` (`cluster/nextid`) is not a reservation: another creator can take the ID before the POST, which then fails. There is no retry (see C4).
+- `--replan` applies a freshly made plan, prints it, and runs it at once with no confirmation. A node-side change (for example a mount point added by someone else) can turn into a removal or a detach that the reviewed diff file never showed. Consider listing what the fresh plan adds over the stored one and asking (`--yes` skips).
+- A failed bootstrap of a new CT cannot be resumed: a second apply sees an existing CT and skips bootstrap, and `--bootstrap` reruns every script, including the ones that already ran. Per-script snapshots help rollback, not resume.
+- `apply_again` loads the HCL file named in the plan (`plan.config_file`) and compares it with the plan's own `config_sha256`. A plan loaded with `--trust-plan` therefore chooses which local file is parsed (related to security finding 1). The result is re-planned and validated, so the impact is small.
+- Firewall and `lxc` are read in separate calls from the config, so a plan or drift check can mix states. `api_digest` covers the config only.
+
+### C6. Convergence is only tested with hand-scripted fakes (medium; belongs to test quality)
+- The e2e lab checks plan -> apply -> plan, but nothing in the unit suite does: `FakeApi` returns canned GET responses and `on_write` hooks are written per test (29 uses).
+- A small stateful fake that applies the writes to its stored config would let a property-style test assert that `apply` followed by `plan` finds no changes for every option in `tests/ct/snippet.hcl` and `tests/vm/snippet.hcl`. This is the most direct check of the convergence promise in AGENTS.md.
+
+### What held up
+- Drift detection is sound: the state digest and `api_digest` come from one config read, and moved, re-IDed, deleted and kind-changed guests are all handled before any write.
+- A create plan re-checks that the ID or name is still free.
+- Selection (`--hcl`) always re-plans against the verified node and refuses to run a selector that picks nothing.
+- The error text says how many steps ran and that nothing is rolled back; interrupts name the step that may or may not have taken effect.
+- Power commands and `destroy` use the guest's own status (`with_current_status`) instead of the lagging cluster list, and wait for the guest to really be stopped or gone.
+- The second round (`apply_again`) is bounded to one extra round and refuses when the config file changed.
+
+### Fix checklist (not started)
+- [ ] C1 digest before snapshot (and firewall digests)
+- [ ] C2 snapshot removal failures
+- [ ] C3 snapshot bookkeeping
+- [ ] C4 poll retries and timeout wording
+- [ ] C5 smaller items
+- [ ] C6 stateful fake and convergence test
+
+
 ## Still to analyse
-Correctness and convergence (suggested next; relates to finding 1), concurrency, CT/VM duplication, reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+Concurrency, CT/VM duplication, reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
