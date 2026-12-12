@@ -187,5 +187,59 @@ Everything below is from reading; nothing was run. There is no lock of this tool
 - [ ] K8 decide whether a per-guest lock is wanted
 
 
+## CT / VM duplication pass (done)
+
+Method: function-by-function text similarity of the same-named functions in each `ct_*` / `vm_*` pair (`difflib`, run in-process, nothing kept), a diff of the closest pairs, and a search for hard-coded kinds in shared code.
+Size: the VM modules (`vm_schema`, `vm_validation`, `vm`, `vm_model`, `vm_params`, `vm_checks`, `vm_planning`, `vm_hcl`) are about 1,400 lines next to about 2,840 for their CT counterparts. Nothing below was run against a node.
+
+Similarity of same-named functions (1.00 = identical text): `_validate_startup` 1.00, `_api_names` 1.00, `step_problem` 0.93, `_validate_memory` 0.82, `_validate_networks` 0.79, `reboot_note` 0.77, `diff_config` 0.71. The rest (`canonicalize`, `config_from_api`, `complete_with_defaults`, `create_steps`, `update_steps`, `run_checks`, ...) are 0.2-0.5 as text but have the same skeleton.
+
+### D1. `step_problem` is a copy (medium)
+- `ct_params.step_problem` and `vm_params.step_problem` differ only in the guest type, the shape table, the `_NUMBERED` / `_DISK` patterns and one `password` secret line (a diff shows 3 changed lines in 35).
+- This is the function that guards what a plan file can make `apply` run, and security finding 1 needs it changed (check values, not only names and types). The fix would have to be made twice, and a future kind adds a third copy.
+- Fix: one `steps_problem(step, node, vmid, spec)` in a shared module, with a small per-kind spec (kind, shape table, numbered pattern, disk pattern, secret-capable parameters).
+- Also moves to shared code: `_api_names`, `_api_pairs`, `_validate_startup` (identical) and `_validate_memory`, `_validate_networks` (the common part) into `validation_common` / `model_common`.
+
+### D2. `diff_config`, `complete_with_defaults`, `config_from_api` and `canonicalize` repeat one skeleton (medium-low)
+- Each loops over scalars, then blocks, then collections (mount points, devices, networks / disks, networks), then the firewall. The CT adds `lxc`, the VM adds disks and the special EFI / TPM disks.
+- The tables already come from the schema, so most of the loop could be driven by a per-kind description of the shape (scalars, blocks, collections, extra handlers).
+- Why it matters: the next VM features (cloud-init, `configure`, bootstrap; AGENTS.md lists them as not existing yet) will add blocks and collections. Today that means touching `vm_schema`, `vm_validation`, `vm_model`, `vm_params`, `vm_checks`, `vm_hcl` and `ct_hcl`'s shared writer, plus tests, each with its own copy of the loop.
+- Cost / risk: a table-driven rewrite touches the core of plan and convergence. Do it after the stateful-fake convergence test (C6) exists, so it can be checked.
+
+### D3. The shared snapshot code names the CT command for a VM (low-medium)
+- `snapshot.report_kept` prints "go back with `proxmox ct rollback <id> --snapshot ...`" for every kind, although the class has `self.noun` and `GuestKind.command` exists (`power._restart` uses it). For a VM the command printed is wrong (`ct rollback` refuses a VM), and it is the message shown after a failed apply, when the user most needs it. Reasoned from the code (`snapshot.py` line 280), not run.
+- Other CT-only wording in shared modules is acceptable because those paths are CT-only today (`apply._validate_destroy_step` / `_run_destroy`, `workflow.run_bootstrap`, `_finish_selection`). They become wrong the day a VM can use them.
+- Fix: use `GuestKind(self.kind).command`; add a test that runs the failure path for both kinds and asserts the command line.
+
+### D4. Kind-specific branches are scattered instead of being hooks (low-medium)
+- `kind == KIND_CT` / `KIND_VM` tests: 12 in `cli/parser.py`, several in `cli/commands.py` (`list`, `show`, SSH login, `--with-lxc`), plus `destroy.py`, `snapshot.py` and `apply._validate_steps`. `GuestType` is the intended place (it has the hooks for planning), but options, help text and SSH needs are decided in the CLI.
+- For VMs, CT-only apply options are "hidden defaults on the namespace" (AGENTS.md). A CT-only code path that reads one of those silently gets a default instead of failing.
+- Fix: a small capabilities record on `GuestType` (needs SSH, supports bootstrap, supports raw options, removed disks are destroyed or detached, help wording) and have the parser and commands read it; a test that every capability a CT-only function uses is False for the VM type.
+
+### D5. Edge-case tests are mostly written for the CT copy (medium-low; see also test quality)
+- Test file sizes (lines), CT / VM: validation 2,325 / 154, model 1,281 / 376, params 782 / 418, checks 406 / 184.
+- Coverage is 100% for both, but a rule that exists as a CT-only copy has its edge cases tested for CT only. Moving shared rules into `validation_common` / `model_common` (D1) lets the CT tests cover the VM too; what stays per kind needs its own edge-case list.
+- Whether the VM has gaps cannot be told from file sizes alone. Review `test_vm_validation.py` against `vm_validation.py` rule by rule in the test-quality pass.
+
+### Differences that are intended (do not "fix")
+- A removed VM disk is detached and stays as `unusedN`; a CT disk can be destroyed with `--destroy-removed-disks`.
+- `boot_order` is never reset on a VM; `efi_disk` / `tpm` contents are immutable after creation; a disk may grow but not shrink or move.
+- A VM allocating a disk uses `POST config` (a task), a CT `PUT config`; a VM has no SSH steps and no raw options.
+- `_NUMBERED` / `_DISK` patterns differ because the slot names differ (`scsi0`, `virtio0`, `efidisk0`, `tpmstate0` against `mp0`, `unused0`).
+
+### What held up
+- The firewall is shared (`firewall.py`) and used by both kinds, with one rule set and one step builder.
+- The registry (`GuestType`) is used consistently in `plan`, `apply` and the planfile checks; no generic module imports `ct_*` or `vm_*` directly for planning.
+- The VM modules are about half the size of the CT modules for good reasons (no raw options, no mount-point / device handling, no bootstrap).
+- Fixes for security finding 1, C1, K2 and C4 live in the generic `apply` / `tasks` code and cover both kinds at once. K3 (raw writes) is CT only.
+
+### Fix checklist (not started)
+- [ ] D1 one `step_problem`, shared helpers (do this together with security finding 1)
+- [ ] D2 table-driven model skeleton (after C6)
+- [ ] D3 `GuestKind.command` in `report_kept`, test for both kinds
+- [ ] D4 capabilities on `GuestType`
+- [ ] D5 review the VM tests rule by rule
+
+
 ## Still to analyse
-CT/VM duplication, reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+Reliability, test quality, dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
