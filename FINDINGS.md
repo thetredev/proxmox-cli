@@ -198,12 +198,12 @@ Everything below is from reading; nothing was run. There is no lock of this tool
 - Plan files are written atomically (temp file plus `os.replace`), so a reader never sees a partial diff file.
 
 ### Fix checklist (not started)
-- [ ] K1 see C1
+- [~] K1 see C1 (fixed by C1: the fresh digest is checked against the one the run expects, and firewall writes carry their own digests)
 - [x] K2 wait and retry on guest locks: `tasks.run_task` waits for a guest's `lock` to go (`_wait_for_unlock`, up to `Timing.lock_timeout` = 600 s, the holder named in the timeout message) and makes the call again, up to `MAX_LOCK_RETRIES` = 3 times. It covers every call that goes through `run_task` (apply steps, snapshots, power, destroy). Only a refusal that names a lock on a guest's own path is repeated, because Proxmox refuses it before it does anything.
 - [ ] K3 refuse raw writes while `lock:` is set
 - [ ] K4 rollback prompt shows description and age
 - [ ] K5 re-read the disk list before `DELETE`
-- [ ] K6 atomic key creation
+- [x] K6 atomic key creation (security item 5: written to a temporary file and linked into place)
 - [ ] K7 snapshot name uniqueness
 - [ ] K8 decide whether a per-guest lock is wanted
 
@@ -257,7 +257,7 @@ Similarity of same-named functions (1.00 = identical text): `_validate_startup` 
 ### Fix checklist (not started)
 - [x] D1 one `step_problem`, shared helpers (done with security finding 1). `src/proxmox/step_check.py`: `check_step(step, node, vmid, spec)` with a `StepSpec` per kind (kind, shapes, numbered and disk patterns, whether a secret root password is allowed); `ct_params.step_problem` and `vm_params.step_problem` are now one line each. The helpers `_api_names` / `_api_pairs` and the validators (`_validate_startup`, `_validate_memory`, `_validate_networks`) were NOT moved: they differ per kind (the CT's `first=` order, the VM's disk and NIC sets and its own option names), so sharing them would hide the differences rather than remove a copy. Finding 1 status: its fix still holds (`apply._require_steps_of_desired` compares the steps with those `desired` gives, and it runs whether or not `--trust-plan` was given; `test_a_forged_create_step_is_refused_even_though_each_part_looks_fine`); `step_check` is the value-independent check in front of it, and now also refuses percent-encoded dot segments.
 - [ ] D2 table-driven model skeleton (after C6)
-- [ ] D3 `GuestKind.command` in `report_kept`, test for both kinds
+- [x] D3 `GuestKind.command` in `report_kept` and `--snapshots` help, test for both kinds (`test_snapshot.py`, `test_cli_vm.py`)
 - [ ] D4 capabilities on `GuestType`
 - [ ] D5 review the VM tests rule by rule
 
@@ -746,7 +746,7 @@ The tool is short-lived, so only peak size matters, not leaks.
 ### Fix checklist (not started)
 - [x] M1 file size limit before parsing, entry caps: the same limits as H2. A 20 MiB file is refused after reading 1 MiB + 1 byte, before parsing.
 - [x] M2 include cache, depth and file count limits: a file is loaded and merged once per configuration (`_Loader`, the cache of finished loads; loops are still detected while a file is in progress), `MAX_INCLUDE_DEPTH` 16, `MAX_INCLUDED_FILES` 64.
-- [ ] M3 keep only the tail of remote output
+- [x] M3 keep only the tail of remote output (security item 5: `_Stream` keeps the last 1 MiB)
 - [ ] M4 lower `MAX_PLAN_SIZE` (optional)
 
 
@@ -817,5 +817,11 @@ Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an inte
 
 ## Summary of the analysis
 
-All areas of `FINDINGS.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; none of the fixes is started. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
-Suggested order: (1) H1 and M1/M2 together (what a config file may do and how big it may be); (2) the T1 tests, then security finding 1 together with D1; (3) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts), and U1/U2 (which host the SSH paths really reach); (4) the dependency and documentation items, with U3-U5; (5) performance items P1-P3 once real task durations are collected.
+All areas of `FINDINGS.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; the items still open are listed below. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
+Remaining work, in a suggested order (`[~]` and `[x]` count as fixed):
+1. Concurrency and rollback safety: K3 (refuse raw writes while `lock:` is set), K5 (re-read the disk list before `DELETE`), K7 (snapshot name uniqueness per run), K4 (rollback prompt shows description and age), and the K8 decision (a per-guest lock: yours to decide).
+2. Reliability: R1 (an API timeout setting; retry GETs; wording for writes), R4 (`OSError` to `ConfigError`, and a catch-all in `main`), R5 (exclusive creation, atomic scaffold, temp-file cleanup in `write_plan`), R6 (SSH keepalive and dead-transport detection), R7 (smaller items, `BrokenPipeError`).
+3. HCL and plan files: H3 (upper bounds, `PlanFileError` for `dumps` errors), H4 (duplicate attributes), H5 (`RecursionError` to `ConfigError`), H6 (README warning for bootstrap variables), and PF1-PF7 (golden diff file, canonical-form version, payload version check, format-mismatch wording, portable config path for the second round, age limit, written-down policy).
+4. Tests and duplication, after 1-3 (the tests should pin the new behaviour): T3 (write the new expectations before changing C1, R1, R2, R4), T4 (`match` and follow-up assertions; tighten loose table rows), T5 and D5 (review the VM tests rule by rule), D2 (table-driven model skeleton), D4 (capabilities on `GuestType`).
+5. Performance and developer experience: P4 (faster e2e teardown, shared CTs in the snapshot tests), P5 (a summary line of requests and time; collect the real task durations first), M4 (lower `MAX_PLAN_SIZE`, optional).
+Dependency items that need your decision or CI changes are noted in their entries (DP2 CI jobs and DP6 are commented out in `.gitlab-ci.yml`, meant for the future).
