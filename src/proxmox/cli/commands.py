@@ -29,6 +29,8 @@ from proxmox.cli.prompts import (
     confirm_start,
     confirmer,
     offline_confirmer,
+    replan_confirmer,
+    vmid_chooser,
 )
 from proxmox.config import ConfigError, Settings
 from proxmox.configure import VIA_PCT, NodeLogin, check_infra_dir, find_ct
@@ -516,10 +518,12 @@ def apply_options(args: argparse.Namespace) -> ApplyOptions:
     """
     if args.ping_given and args.configure is None and not args.bootstrap_internet:
         raise ConfigError("--ping only works together with --configure or --bootstrap-internet")
-    if args.plan and (args.replan or args.trust_plan):
-        raise ConfigError("--replan and --trust-plan belong to a diff file; with --plan the plan is made just now")
+    if args.plan and args.trust_plan:
+        raise ConfigError("--trust-plan belongs to a diff file; with --plan the plan is made just now")
     return ApplyOptions(
         replan=args.replan,
+        confirm_replan=None if args.force else replan_confirmer(args.yes),
+        choose_vmid=vmid_chooser(args.yes or args.force),
         boot=args.boot,
         bootstrap=args.bootstrap,
         bootstrap_internet=args.bootstrap_internet,

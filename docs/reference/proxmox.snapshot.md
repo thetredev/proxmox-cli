@@ -197,6 +197,24 @@ Continue without snapshots (as with `--snapshots off`) if a disk of the guest is
 def _around(self, what: str) -> Generator[Attempt]
 ```
 
+#### `_forget_unless_present`
+
+```python
+def _forget_unless_present(self, name: str) -> None
+```
+
+The snapshot was not made (the call failed): stop naming it, unless the list says it is there.
+
+#### `_remove`
+
+```python
+def _remove(self, name: str, *, announce: bool=True) -> None
+```
+
+Delete a snapshot of this run that did its job. A failure is a warning: the change itself worked.
+
+`announce` says so for this one snapshot (nested mode says it once, for all of them, in `finish`).
+
 #### `run`
 
 ```python
@@ -215,6 +233,16 @@ def finish(self) -> None
 ```
 
 Remove the snapshots that `nested` kept (everything went well).
+
+#### `remove_earlier`
+
+```python
+def remove_earlier(self, names: tuple[str, ...]) -> None
+```
+
+Remove snapshots of an earlier run that did their job (the user asked for it: a resumed bootstrap).
+
+A failure is a warning, as for the snapshots of this run.
 
 #### `report_kept`
 

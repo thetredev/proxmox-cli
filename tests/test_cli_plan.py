@@ -14,11 +14,12 @@ from cli_helpers import plan_and_apply
 from fake_pve import ALMA_CONF, FakeApi, FakeShell, alma_responses, alma_shell, forbidden
 from plan_samples import drifted_responses, new_ct_responses
 from proxmox import cli, report, workflow
-from proxmox.cli import commands
+from proxmox.cli import commands, prompts
 from proxmox.cli.main import error_locations
 from proxmox.cli.parser import parse_arguments
 from proxmox.config import ConfigError, Settings
 from proxmox.configure import NodeLogin
+from proxmox.plan import PlanError
 from proxmox.plan_model import ACTION_NONE, ACTION_UPDATE, Change, Plan
 from proxmox.planfile import load_key, loads, read_plan
 from proxmox.report import Reporter
@@ -545,7 +546,9 @@ def test_the_second_plan_needs_the_unchanged_configuration_file(pve, tmp_path, c
     pve(drifted_responses())
 
     assert cli.main(["ct", "apply", str(plan_path)]) == 1
-    assert "Not planning again" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Not planning again: the configuration file" in err and "was not found" in err
+    assert "proxmox ct apply <path to the configuration file> --plan" in err
 
 
 def test_a_second_plan_that_cannot_be_applied_is_not_applied(pve, tmp_path, capsys):
@@ -595,6 +598,50 @@ def test_apply_force_overwrites(pve, tmp_path, capsys):
     assert "The node changed since the plan was made (--replan):" in out
     assert "Applied" in out and "now matches the configuration" in out
     assert api.writes[0][2]["memory"] == 512
+
+
+def test_replan_asks_before_applying_a_plan_made_again(pve, tmp_path, capsys, monkeypatch):
+    path = stored_plan(pve, tmp_path)
+    responses = drifted_responses()
+    responses["nodes/pve/lxc/100/config"]["memory"] = 1024
+    api = pve(responses, **converging(responses, alma_responses))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: "n")
+    capsys.readouterr()
+
+    assert cli.main(["ct", "apply", str(path), "--replan"]) == 1
+
+    err = capsys.readouterr().err
+    assert "Apply this plan, made again against the node as it is now? [y/N]" in err
+    assert "not confirmed; nothing was applied" in err
+    assert api.writes == []
+
+
+def test_replan_with_force_asks_nothing(pve, tmp_path, capsys, monkeypatch):
+    path = stored_plan(pve, tmp_path)
+    responses = drifted_responses()
+    responses["nodes/pve/lxc/100/config"]["memory"] = 1024
+    api = pve(responses, **converging(responses, alma_responses))
+    monkeypatch.setattr("builtins.input", lambda: pytest.fail("a question was asked"))
+    capsys.readouterr()
+
+    assert cli.main(["ct", "apply", str(path), "--replan", "--force"]) == 0
+
+    assert "Apply this plan, made again" not in capsys.readouterr().err
+    assert api.writes[0][2]["memory"] == 512
+
+
+def test_replan_without_a_terminal_and_without_yes_cannot_ask(pve, tmp_path, capsys):
+    path = stored_plan(pve, tmp_path)
+    responses = drifted_responses()
+    responses["nodes/pve/lxc/100/config"]["memory"] = 1024
+    api = pve(responses, **converging(responses, alma_responses))
+    capsys.readouterr()
+
+    assert cli.main(["ct", "apply", str(path), "--replan"]) == 1
+
+    assert "Cannot ask here; pass --yes (or --force) to go on" in capsys.readouterr().err
+    assert api.writes == []
 
 
 def test_apply_of_a_plan_without_changes(pve, tmp_path, capsys):
@@ -935,7 +982,7 @@ def test_an_error_says_where_it_was_raised_and_what_caused_it(pve, tmp_path, cap
     err = capsys.readouterr().err.splitlines()
     err = err[next(i for i, line in enumerate(err) if line.startswith("error: ")) :]
     assert err[0].startswith("error: step 1/10 (create the container) failed: 403 Forbidden")
-    assert re.fullmatch(r"  at .*apply\.py:\d+ in apply_plan", err[1])
+    assert re.fullmatch(r"  at .*apply\.py:\d+ in _run_steps", err[1])
     assert re.fullmatch(r"  caused by ApplyError at .*tasks\.py:\d+ in run_task", err[2])
     assert re.fullmatch(r"  caused by ResourceException at .*fake_pve\.py:\d+ in request", err[3])
     assert len(err) == 4
@@ -1623,11 +1670,16 @@ def test_apply_plan_asks_whether_the_existing_ct_is_meant(pve, capsys):
     assert "Cannot ask here; pass --yes" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("option", ["--replan", "--trust-plan"])
-def test_apply_plan_has_no_use_for_options_of_a_diff_file(option, capsys):
-    assert cli.main(["ct", "apply", CONFIG, "--plan", option]) == 1
+def test_apply_plan_has_no_use_for_a_trusted_diff_file(capsys):
+    assert cli.main(["ct", "apply", CONFIG, "--plan", "--trust-plan"]) == 1
 
-    assert "belong to a diff file" in capsys.readouterr().err
+    assert "--trust-plan belongs to a diff file" in capsys.readouterr().err
+
+
+def test_replan_goes_with_plan_to_resume_a_failed_bootstrap(pve, capsys):
+    pve(alma_responses())
+
+    assert cli.main(["ct", "apply", CONFIG, "--plan", "--replan", "--yes"]) == 0
 
 
 def test_apply_plan_needs_a_config_file(pve, capsys):
@@ -1980,3 +2032,63 @@ def test_diff_hcl_that_picks_every_change_lists_nothing_as_not_applied(pve, tmp_
 
     captured = capsys.readouterr()
     assert "Not applied" not in captured.err and "Plan: " in captured.out
+
+
+def test_the_vmid_chooser_takes_the_default_on_enter(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: "")
+
+    assert prompts.vmid_chooser(False)("CT", 100, 108) == 108
+
+    assert "CT ID 100 is already in use. Use ID: [108]" in capsys.readouterr().err
+
+
+def test_the_vmid_chooser_takes_a_typed_id_and_asks_again_after_a_wrong_one(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    answers = iter(["abc", "42", " 150 "])
+    monkeypatch.setattr("builtins.input", lambda: next(answers))
+
+    assert prompts.vmid_chooser(False)("VM", 100, 108) == 150
+
+    assert "'abc' is not an ID (100 to 999999999)." in capsys.readouterr().err
+
+
+def test_the_vmid_chooser_gives_up_after_three_wrong_answers(monkeypatch):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: "x")
+
+    with pytest.raises(PlanError, match="no valid ID was given"):
+        prompts.vmid_chooser(False)("CT", 100, 108)
+
+
+def test_the_vmid_chooser_takes_the_default_with_yes(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda: pytest.fail("a question was asked"))
+
+    assert prompts.vmid_chooser(True)("CT", 100, 108) == 108
+
+    assert "Use ID: [108] 108 (--yes)" in capsys.readouterr().err
+
+
+def test_the_vmid_chooser_cannot_ask_without_a_terminal():
+    with pytest.raises(PlanError, match="Cannot ask here; pass --yes to use ID 108"):
+        prompts.vmid_chooser(False)("CT", 100, 108)
+
+
+def test_apply_asks_for_another_id_when_the_configured_one_is_taken(pve, tmp_path, capsys, monkeypatch):
+    config = tmp_path / "ct.hcl"
+    config.write_text(Path(CONFIG).read_text(encoding="utf-8") + "\nvmid = 205\n", encoding="utf-8")
+    pve(new_ct_responses())
+    plan_path = tmp_path / "plan.bin"
+    cli.main(["ct", "plan", str(config), "--yes", "--output", str(plan_path)])
+    responses = new_ct_responses()
+    responses["cluster/resources"] = [{"type": "lxc", "vmid": 205, "name": "other", "node": "pve"}]
+    responses["cluster/nextid"] = "108"
+    api = pve(responses)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: "")
+    capsys.readouterr()
+
+    cli.main(["ct", "apply", str(plan_path)])
+
+    assert "CT ID 205 is already in use. Use ID: [108]" in capsys.readouterr().err
+    assert api.writes[0][2]["vmid"] == 108

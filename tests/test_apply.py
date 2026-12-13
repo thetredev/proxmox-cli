@@ -15,6 +15,7 @@ from proxmox.apply import ApplyError, ApplyInterrupted, StateChangedError, apply
 from proxmox.plan import PlanError
 from proxmox.plan_model import Check, Step, state_digest
 from proxmox.selection import Selection, SelectionError
+from proxmox.snapshot import Snapshots
 from proxmox.ssh import ShellError
 from proxmox.tasks import Timing
 
@@ -186,6 +187,41 @@ def test_force_plans_the_configuration_again_and_applies_that():
     assert memory_step[2]["digest"] == "cfg-digest-1"
 
 
+def test_a_plan_made_again_is_confirmed_after_it_is_shown():
+    asked: list[str] = []
+    messages_when_asked: list[int] = []
+    api = converging(changed_memory(), alma_responses)
+
+    def confirm_replan(question):
+        asked.append(question)
+        messages_when_asked.append(len(api.writes))
+        return True
+
+    result, _messages, _ = run(drifted_plan(), api, force=True, confirm_replan=confirm_replan)
+
+    assert asked == ["Apply this plan, made again against the node as it is now?"]
+    assert messages_when_asked == [0]  # nothing was written yet
+    assert result.replanned is True and result.executed > 0
+
+
+def test_a_plan_made_again_that_is_not_confirmed_changes_nothing():
+    api = converging(changed_memory(), alma_responses)
+
+    with pytest.raises(ApplyError, match="not confirmed; nothing was applied"):
+        run(drifted_plan(), api, force=True, confirm_replan=lambda question: False)
+
+    assert api.writes == []
+
+
+def test_nothing_is_confirmed_when_the_node_is_as_planned():
+    asked: list[str] = []
+    api = converging(drifted_responses(), alma_responses)
+
+    run(drifted_plan(), api, force=True, confirm_replan=lambda question: asked.append(question) or True)
+
+    assert asked == []  # --replan plans again only if the node changed
+
+
 def test_force_applies_nothing_if_the_node_already_matches_the_configuration():
     api = FakeApi(alma_responses())  # not what the plan expected, but what the file asks for
 
@@ -342,6 +378,149 @@ def test_an_id_taken_since_the_plan_is_never_overwritten():
         assert api.writes == []
 
 
+def chooser(*answers: int):
+    """A ``choose_vmid`` that answers in turn and records what it was asked."""
+    asked: list[tuple[str, int, int]] = []
+    given = iter(answers)
+
+    def choose(noun: str, taken: int, suggested: int) -> int:
+        asked.append((noun, taken, suggested))
+        return next(given, suggested)
+
+    choose.asked = asked  # ty: ignore[missing-attribute]
+    return choose
+
+
+def test_a_taken_fixed_id_is_replaced_by_the_one_that_is_chosen():
+    plan = build(new_ct_responses(), parse(ALMA_HCL + "vmid = 205\n"))[0]
+    responses, api = creation_node(208)
+    responses["cluster/resources"] = [{"type": "lxc", "vmid": 205, "name": "other", "node": "pve"}]
+    choose = chooser()
+
+    result, messages, _ = run(plan, api, choose_vmid=choose)
+
+    assert choose.asked == [("CT", 205, 208)]  # cluster/nextid's answer is the default
+    assert api.writes[0][2]["vmid"] == 208 and result.vmid == 208
+    assert "Creating the CT with ID 208 instead of 205." in messages
+
+
+def test_a_chosen_id_that_is_taken_too_is_asked_again():
+    plan = build(new_ct_responses(), parse(ALMA_HCL + "vmid = 205\n"))[0]
+    responses, api = creation_node(209)
+    responses["cluster/resources"] = [
+        {"type": "lxc", "vmid": 205, "name": "other", "node": "pve"},
+        {"type": "lxc", "vmid": 206, "name": "another", "node": "pve"},
+    ]
+    choose = chooser(206, 209)
+
+    result, _, _ = run(plan, api, choose_vmid=choose)
+
+    assert [asked[1] for asked in choose.asked] == [205, 206] and result.vmid == 209
+
+
+def test_choosing_the_taken_id_again_changes_nothing_when_it_is_free_again():
+    plan = build(new_ct_responses(), parse(ALMA_HCL + "vmid = 205\n"))[0]
+    _, api = creation_node(205)
+
+    result, _, _ = run(plan, api, choose_vmid=chooser())
+
+    assert result.vmid == 205 and api.requests.count(("GET", "cluster/nextid", {})) == 0
+
+
+def test_a_fixed_id_that_cannot_be_used_for_the_configuration_is_refused():
+    plan = build(new_ct_responses(), parse(ALMA_HCL + "vmid = 205\n"))[0]
+    responses, api = creation_node(208)
+    responses["cluster/resources"] = [{"type": "lxc", "vmid": 205, "name": "other", "node": "pve"}]
+    responses["nodes/pve/storage/local/content"] = []  # the template is gone
+
+    with pytest.raises(ApplyError, match="cannot be applied with ID 208"):
+        run(plan, api, choose_vmid=chooser())
+
+    assert api.writes == []
+
+
+def race(responses: dict[str, Any], *, taken_by: str = "other") -> None:
+    """The create step finds the ID it was given taken: the first POST fails and the ID is used from then on."""
+    ids = iter([101, 102])
+    responses["cluster/nextid"] = lambda **_: str(next(ids))
+    task = {"calls": 0}
+
+    def create(**_):
+        task["calls"] += 1
+        if task["calls"] == 1:
+            responses["cluster/resources"] = [{"type": "lxc", "vmid": 101, "name": taken_by, "node": "pve"}]
+            return ResourceException(500, "Server Error", "CT 101 already exists on node 'pve'")
+        return UPID
+
+    responses["POST nodes/pve/lxc"] = create
+
+
+def test_an_id_taken_while_creating_is_replaced_by_the_one_that_is_chosen():
+    plan = build(new_ct_responses())[0]
+    responses, _ = creation_node(102)
+    race(responses)
+    states = iter([{"status": "stopped", "exitstatus": "OK"}])
+    responses[STATUS] = lambda **_: next(states)
+
+    def after_write(method, path, params):
+        if (method, path, params.get("vmid")) == ("POST", "nodes/pve/lxc", 102):
+            responses.update(alma_responses(vmid=102))
+
+    api = FakeApi(responses, on_write=after_write)
+    choose = chooser()
+
+    result, messages, _ = run(plan, api, choose_vmid=choose)
+
+    assert choose.asked == [("CT", 101, 102)]
+    assert result.vmid == 102 and "Creating the CT with ID 102 instead." in messages
+    assert [params["vmid"] for method, path, params in api.writes if path == "nodes/pve/lxc"] == [
+        101,
+        102,
+    ]  # the refused try, then the chosen ID
+
+
+def test_an_id_taken_while_creating_is_an_error_without_a_way_to_choose():
+    plan = build(new_ct_responses())[0]
+    responses, _ = creation_node(101)
+    race(responses)
+
+    with pytest.raises(ApplyError, match="already exists"):
+        run(plan, FakeApi(responses))
+
+
+def test_a_failed_creation_of_our_own_guest_is_not_tried_again():
+    plan = build(new_ct_responses())[0]
+    responses, _ = creation_node(101)
+    race(responses, taken_by="alma")  # the name the plan creates: the guest is ours, whatever failed
+    choose = chooser()
+
+    with pytest.raises(ApplyError, match="already exists"):
+        run(plan, FakeApi(responses), choose_vmid=choose)
+
+    assert choose.asked == []
+
+
+def test_a_failed_creation_is_not_tried_again_when_the_id_cannot_be_looked_up():
+    plan = build(new_ct_responses())[0]
+    responses, _ = creation_node(101)
+    race(responses)
+    inner = responses["POST nodes/pve/lxc"]
+
+    def create(**params):
+        try:
+            return inner(**params)
+        finally:
+            responses["cluster/resources"] = forbidden("resources")
+
+    responses["POST nodes/pve/lxc"] = create
+    choose = chooser()
+
+    with pytest.raises(ApplyError, match="already exists"):
+        run(plan, FakeApi(responses), choose_vmid=choose)
+
+    assert choose.asked == []
+
+
 def test_a_free_id_that_a_virtual_machine_did_not_take_is_fine():
     config = parse(ALMA_HCL + "vmid = 205\n")
     plan = build(new_ct_responses(), config)[0]
@@ -458,6 +637,107 @@ def test_a_task_whose_state_cannot_be_read():
 
     with pytest.raises(ApplyError, match="cannot read the state of task"):
         run(plan, api)
+
+
+def flaky_status(failures: list[Exception], then: dict[str, Any]) -> tuple[dict[str, Any], FakeApi, list[int]]:
+    """A node whose task status fails ``failures`` first, one look after the other, then says ``then``."""
+    responses, _ = creation_node()
+    looks: list[int] = []
+    pending = list(failures)
+
+    def status(**_):
+        looks.append(1)
+        if pending:
+            raise pending.pop(0)
+        return then
+
+    responses[STATUS] = status
+
+    def after_write(method, path, params):
+        if (method, path) == ("POST", "nodes/pve/lxc"):
+            responses.update(alma_responses(vmid=101))
+
+    return responses, FakeApi(responses, on_write=after_write), looks
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ResourceException(502, "Bad Gateway", "proxy"), requests.ConnectionError("reset"), requests.ReadTimeout("slow")],
+)
+def test_a_look_at_a_task_that_fails_for_a_moment_is_repeated(error):
+    plan = build(new_ct_responses())[0]
+    _, api, looks = flaky_status([error, error], {"status": "stopped", "exitstatus": "OK"})
+
+    result, _, _ = run(plan, api)
+
+    assert result.executed == 10
+    assert len(looks) == 3
+
+
+def test_a_task_whose_looks_keep_failing_is_given_up_with_the_hint_that_it_may_still_run():
+    plan = build(new_ct_responses())[0]
+    error = ResourceException(503, "Unavailable", "busy")
+    _, api, looks = flaky_status([error] * 20, {"status": "stopped", "exitstatus": "OK"})
+
+    with pytest.raises(
+        ApplyError, match=r"cannot read the state of task .*\(5 tries\).*may still be running"
+    ) as raised:
+        run(plan, api)
+
+    assert len(looks) == 5
+    assert isinstance(raised.value.__cause__, ApplyError)  # the step failure wraps the give-up
+
+
+def test_failures_that_are_not_in_a_row_do_not_add_up():
+    plan = build(new_ct_responses())[0]
+    error = ResourceException(500, "Error", "x")
+    responses, api, _looks = flaky_status([], {})
+    sequence = iter(
+        [
+            error,
+            error,
+            error,
+            error,
+            {"status": "running"},
+            error,
+            error,
+            error,
+            error,
+            {"status": "stopped", "exitstatus": "OK"},
+        ]
+    )
+
+    def status(**_):
+        value = next(sequence)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    responses[STATUS] = status
+
+    result, _, _ = run(plan, api)
+
+    assert result.executed == 10
+
+
+def test_a_refusal_is_not_repeated():
+    plan = build(new_ct_responses())[0]
+    _, api, looks = flaky_status([forbidden("status")], {"status": "stopped", "exitstatus": "OK"})
+
+    with pytest.raises(ApplyError, match="cannot read the state of task"):
+        run(plan, api)
+
+    assert len(looks) == 1
+
+
+def test_the_timeout_says_that_the_task_may_still_be_running():
+    plan = build(new_ct_responses())[0]
+    responses, api = creation_node()
+    responses[STATUS] = {"status": "running"}
+    clock = iter(range(0, 10_000, 100))
+
+    with pytest.raises(ApplyError, match="did not finish within 5 seconds; it may still be running on the node"):
+        run(plan, api, task_timeout=5, monotonic=lambda: next(clock))
 
 
 # --- steps that fail -------------------------------------------------------------------
@@ -1122,6 +1402,69 @@ def test_a_password_file_that_cannot_be_used_stops_before_anything_is_written(tm
     with pytest.raises(ApplyError, match=f"password: .*{message}.*nothing was applied"):
         run(secret_plan(f'password_file = "{secret}"\n'), api)
     assert api.writes == []
+
+
+def test_a_config_changed_by_somebody_else_during_the_apply_stops_it_before_the_snapshot():
+    responses = drifted_responses()
+    plan = build(responses)[0]
+    config = responses["nodes/pve/lxc/100/config"]
+    config["digest"] = "planned"
+    state = {"digest": "planned"}
+    responses["nodes/pve/lxc/100/config"] = lambda **_: {**config, "digest": state["digest"]}
+    api = FakeApi(responses)
+    messages: list[str] = []
+
+    def progress(text):
+        messages.append(text)
+        if text.startswith("\nApplying"):  # somebody else changes the CT as soon as the apply starts
+            state["digest"] = "theirs"
+
+    snapshots = Snapshots(api, progress=messages.append, timing=Timing(sleep=lambda s: None))
+
+    with pytest.raises(ApplyError, match="was changed by somebody else during the apply"):
+        apply_plan(
+            plan, api, force=False, confirm=lambda g: True, progress=progress, snapshots=snapshots, shell=alma_shell()
+        )
+
+    assert api.writes == [] and api.snapshot_writes == []  # no snapshot, no change
+
+
+def test_a_config_without_a_digest_locks_nothing():
+    api = FakeApi({"nodes/pve/lxc/100/config": {"cores": 1}})
+    lock = apply_module._ConfigLock(api, "pve", 100, "lxc", "planned")
+
+    lock.check(Step("PUT", "nodes/pve/lxc/100/config", {"digest": "planned"}, "x"))
+    lock.refresh()
+
+    assert lock.expected == "planned"
+    assert apply_module._ConfigLock.for_steps(api, [Step("PUT", "p", {}, "x")], "pve", 100, "lxc") is None
+
+
+def test_changes_made_by_the_apply_itself_do_not_trip_the_lock():
+    responses = drifted_responses()
+    plan = build(responses)[0]
+    config = responses["nodes/pve/lxc/100/config"]
+    config["digest"] = "planned"
+    counter = {"n": 0}
+
+    def after_write(method, path, params):
+        counter["n"] += 1  # every write (a step, a snapshot) moves the digest
+        config["digest"] = f"moved-{counter['n']}"
+
+    api = FakeApi(responses, on_write=after_write)
+    snapshots = Snapshots(api, progress=lambda text: None, timing=Timing(sleep=lambda s: None))
+
+    result = apply_plan(
+        plan,
+        api,
+        force=False,
+        confirm=lambda g: True,
+        progress=lambda text: None,
+        snapshots=snapshots,
+        shell=alma_shell(),
+    )
+
+    assert result.executed == len(api.writes)
 
 
 def test_a_password_env_may_not_name_the_api_token(monkeypatch, forged_steps_allowed):

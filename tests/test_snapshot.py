@@ -4,7 +4,7 @@ import time
 import pytest
 from proxmoxer import ResourceException
 
-from fake_pve import FakeApi, alma_responses, alma_shell
+from fake_pve import FakeApi, alma_responses, alma_shell, forbidden
 from plan_samples import build, drifted_responses
 from proxmox import apply, cli, snapshot
 from proxmox.apply import ApplyError, apply_plan
@@ -179,6 +179,7 @@ def test_nested_snapshots_stay_until_everything_succeeded():
     assert calls(api) == ["POST", "POST", f"DELETE /{first}", f"DELETE /{second}"]
     assert snapshots.kept == []
     assert "Removed the snapshots of this run." in messages
+    assert not any(text.startswith("Removed snapshot") for text in messages)  # said once, not one by one
 
 
 def _two_changes(snapshots):
@@ -250,11 +251,87 @@ def test_guarded_without_snapshots_is_a_no_op():
         assert isinstance(attempt, Attempt) and attempt.name is None
 
 
-def test_a_failed_removal_is_an_error():
-    name = f"proxmox-{time.strftime('%Y%m%d-%H%M%S', time.localtime(NOON))}-1"
-    snapshots, _, _ = make(responses={f"DELETE {SNAP}/{name}": ResourceException(500, "E", "busy")})
-    with pytest.raises(ApplyError, match="cannot remove snapshot"), snapshots.around("x"):
+FIRST = f"proxmox-{time.strftime('%Y%m%d-%H%M%S', time.localtime(NOON))}-1"
+
+
+def test_a_failed_removal_after_a_good_change_is_a_warning_and_the_snapshot_stays_named(caplog):
+    snapshots, _, messages = make(responses={f"DELETE {SNAP}/{FIRST}": ResourceException(500, "E", "busy")})
+
+    with snapshots.around("x"):
+        pass  # the change worked
+
+    assert snapshots.kept == [FIRST]
+    assert f"the snapshot {FIRST} of CT 100 stays (remove it yourself): cannot remove snapshot" in caplog.text
+    assert not any(text.startswith("Removed snapshot") for text in messages)
+
+
+def test_nested_snapshots_that_cannot_be_removed_at_the_end_are_named_and_the_run_still_succeeds(caplog):
+    snapshots, _, messages = make(
+        SnapshotOptions(nested=True), responses={f"DELETE {SNAP}/{FIRST}": ResourceException(500, "E", "busy")}
+    )
+
+    def action():
+        with snapshots.around("x"):
+            pass
+        return 0
+
+    status = snapshots.run(action)
+
+    assert status == 0
+    assert snapshots.kept == [FIRST]
+    assert "Removed the snapshots of this run." not in messages
+    assert "stays (remove it yourself)" in caplog.text
+
+
+def test_a_snapshot_that_is_interrupted_while_it_is_made_stays_named():
+    def interrupted(**_):
+        raise KeyboardInterrupt
+
+    snapshots, _, _ = make(responses={f"POST {SNAP}": interrupted})
+
+    with pytest.raises(KeyboardInterrupt), snapshots.around("x"):
         pass
+
+    assert snapshots.kept == [FIRST]
+
+
+def test_a_snapshot_task_that_did_not_finish_in_time_stays_named():
+    snapshots, _, _ = make(responses={f"POST {SNAP}": UPID, f"nodes/pve/tasks/{UPID}/status": {"status": "running"}})
+    clock = iter(range(0, 100_000, 1000))
+    snapshots.timing = Timing(sleep=lambda seconds: None, task_timeout=5, monotonic=lambda: next(clock))
+
+    with pytest.raises(ApplyError, match="may still be running"), snapshots.around("x"):
+        pass
+
+    assert snapshots.kept == [FIRST]
+
+
+def test_a_snapshot_that_failed_to_be_made_is_not_named_when_it_is_not_there():
+    snapshots, _, _ = make(responses={f"POST {SNAP}": ResourceException(500, "E", "no space"), SNAP: []})
+
+    with pytest.raises(ApplyError, match="cannot take snapshot"), snapshots.around("x"):
+        pass
+
+    assert snapshots.kept == []
+
+
+def test_a_snapshot_that_failed_but_is_there_stays_named():
+    listed = [{"name": FIRST, "snaptime": 1}, {"name": "current"}]
+    snapshots, _, _ = make(responses={f"POST {SNAP}": ResourceException(500, "E", "late"), SNAP: listed})
+
+    with pytest.raises(ApplyError), snapshots.around("x"):
+        pass
+
+    assert snapshots.kept == [FIRST]
+
+
+def test_a_snapshot_that_failed_and_cannot_be_looked_for_stays_named():
+    snapshots, _, _ = make(responses={f"POST {SNAP}": ResourceException(500, "E", "late"), SNAP: forbidden()})
+
+    with pytest.raises(ApplyError), snapshots.around("x"):
+        pass
+
+    assert snapshots.kept == [FIRST]
 
 
 # --- apply ------------------------------------------------------------------------------

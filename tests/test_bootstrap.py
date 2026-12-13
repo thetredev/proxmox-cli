@@ -1,24 +1,32 @@
 import time
+from typing import cast
 
 import pytest
 import requests
+from proxmoxer import ResourceException
 
 from fake_pve import FakeApi, FakeShell, alma_responses, forbidden
+from proxmox import workflow
 from proxmox.apply import ApplyError
 from proxmox.bootstrap import (
+    BOOT,
+    CHROOT,
     ENTER_POLL_INTERVAL,
     ENTER_TIMEOUT,
     SCRIPT_TIMEOUT,
     InternetCheck,
+    ResumePoint,
     bootstrap_ct,
+    find_resume_point,
     internet_check,
     mounted_root,
     nspawn_command,
     pct_exec_command,
     script_timeout,
 )
-from proxmox.config import ConfigError
+from proxmox.config import ConfigError, Settings
 from proxmox.ct_state import Guest
+from proxmox.report import Reporter
 from proxmox.snapshot import Snapshots
 from proxmox.ssh import STDIN_SCRIPT, ShellError
 from proxmox.tasks import Timing
@@ -667,3 +675,231 @@ def test_a_failing_script_with_snapshots_unmounts_and_keeps_the_snapshot():
 
     assert events.log[-1] == "shell: pct unmount"
     assert len(snapshots.kept) == 1
+
+
+# --- resuming a failed bootstrap --------------------------------------------------------------
+
+SNAP = f"{CT}/snapshot"
+
+
+def listed(*descriptions, node_responses=None):
+    """The snapshot list of a CT that has these snapshots (oldest first), and ``current``."""
+    entries = [
+        {"name": f"proxmox-{index}", "description": description, "snaptime": 100 + index}
+        for index, description in enumerate(descriptions, start=1)
+    ]
+    return [*entries, {"name": "current", "description": "You are here!"}]
+
+
+def snapshots_of(*descriptions):
+    api = FakeApi({SNAP: listed(*descriptions)})
+    snapshots = Snapshots(api, progress=print, timing=NO_SLEEP)
+    snapshots.bind("pve", 100)
+    return snapshots
+
+
+def test_a_failed_bootstrap_is_found_by_the_snapshot_that_was_kept_before_its_script():
+    point = find_resume_point(snapshots_of("proxmox-cli: before bootstrap script 2/3"))
+
+    assert point == ResumePoint(CHROOT, 2, 3, ("proxmox-1",))
+    assert str(point) == "chroot script 2/3"
+
+
+def test_the_newest_script_snapshot_is_where_it_stopped_and_all_of_them_are_remembered():
+    point = find_resume_point(
+        snapshots_of(
+            "proxmox-cli: before bootstrap script 1/2",
+            "something the user wrote",
+            "proxmox-cli: before bootstrap script 2/2",
+            "proxmox-cli: before bootstrap boot script 1/3",
+        )
+    )
+
+    assert point == ResumePoint(BOOT, 1, 3, ("proxmox-1", "proxmox-3", "proxmox-4"))
+
+
+@pytest.mark.parametrize("descriptions", [[], ["a snapshot of the user"], ["proxmox-cli: before booting the CT"]])
+def test_without_a_script_snapshot_there_is_nothing_to_resume(descriptions):
+    assert find_resume_point(snapshots_of(*descriptions)) is None
+
+
+def run_resumed(block, point, **kwargs):
+    events = Events()
+    _responses, api = node(events, status=kwargs.get("status", "stopped"))
+    shell = Shell(events)
+    bootstrap_ct(
+        api, shell, guest(kwargs.get("status", "stopped")), block, progress=print, timing=NO_SLEEP, resume=point
+    )
+    return events, shell
+
+
+def scripts_run(shell, *names):
+    return [command[-1] for command in shell.commands if command[-1] in names]
+
+
+def test_a_chroot_bootstrap_resumes_with_the_script_that_failed_and_goes_on_with_the_boot_scripts():
+    block = {"chroot": ["a", "b", "c"], "boot": ["x", "y"]}
+
+    _events, shell = run_resumed(block, ResumePoint(CHROOT, 2, 3, ()))
+
+    assert scripts_run(shell, "a", "b", "c", "x", "y") == ["b", "c", "x", "y"]
+
+
+def test_a_chroot_resume_with_snapshots_skips_the_scripts_before_it_too():
+    events = Events()
+    _responses, api = node(events)
+    shell = Shell(events)
+    snapshots = Snapshots(api, progress=print, timing=NO_SLEEP, clock=lambda: 1_800_000_000.0)
+    snapshots.bind("pve", 100)
+
+    bootstrap_ct(
+        api,
+        shell,
+        guest(),
+        {"chroot": ["a", "b"]},
+        progress=print,
+        snapshots=snapshots,
+        resume=ResumePoint(CHROOT, 2, 2, ()),
+    )
+
+    assert scripts_run(shell, "a", "b") == ["b"]
+    assert [params["description"] for _, _, params in api.snapshot_writes if "description" in params] == [
+        "proxmox-cli: before bootstrap script 2/2"
+    ]
+
+
+def test_a_boot_bootstrap_resumes_without_the_chroot_scripts_at_all():
+    block = {"chroot": ["a", "b"], "boot": ["x", "y", "z"]}
+
+    events, shell = run_resumed(block, ResumePoint(BOOT, 2, 3, ()))
+
+    assert scripts_run(shell, "a", "b", "x", "y", "z") == ["y", "z"]
+    assert "shell: pct mount" not in events.log  # the CT is not mounted, and not stopped, for nothing
+
+
+def test_a_bootstrap_that_changed_since_it_failed_is_not_resumed():
+    block = {"boot": ["x", "y"]}
+
+    with pytest.raises(
+        ApplyError, match=r"cannot resume: the bootstrap stopped at boot script 1/3, but the block has 2 boot"
+    ):
+        run_resumed(block, ResumePoint(BOOT, 1, 3, ()))
+
+
+class Say(Reporter):
+    """A reporter that keeps what it is told (``Reporter`` writes to the terminal)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    def info(self, text):
+        self.messages.append(text)
+
+
+def connection(responses):
+    api = FakeApi(responses)
+    return workflow.Connection(cast(Settings, None), api, None), api
+
+
+def resume_node(*descriptions):
+    responses = alma_responses()
+    responses[SNAP] = listed(*descriptions)
+    return responses
+
+
+def plan_for(action="update", block=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        desired={"bootstrap": block or {"boot": ["x", "y"]}}, action=action, node="pve", kind="lxc", config_file="c.hcl"
+    )
+
+
+@pytest.fixture
+def bootstrap_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(workflow, "bootstrap_ct", lambda *args, **kwargs: calls.append(kwargs))
+    return calls
+
+
+def test_replan_resumes_a_failed_bootstrap_and_removes_the_snapshots_of_the_failed_run(bootstrap_calls):
+    responses = resume_node("proxmox-cli: before bootstrap boot script 2/2")
+    node_, api = connection(responses)
+    asked: list[str] = []
+    options = workflow.ApplyOptions(replan=True, confirm_replan=lambda question: asked.append(question) or True)
+    say = Say()
+
+    ran = workflow.run_bootstrap(plan_for(), node_, 100, options, say)
+
+    assert ran is True
+    assert asked == ["Resume the bootstrap at boot script 2/2?"]
+    assert bootstrap_calls[0]["resume"] == ResumePoint(BOOT, 2, 2, ("proxmox-1",))
+    assert [(m, p.removeprefix(CT)) for m, p, _ in api.snapshot_writes] == [("DELETE", "/snapshot/proxmox-1")]
+    assert "Removed snapshot proxmox-1 of the earlier run." in say.messages
+
+
+def test_replan_with_force_resumes_without_asking(bootstrap_calls):
+    node_, _api = connection(resume_node("proxmox-cli: before bootstrap script 1/1"))
+    plan = plan_for(block={"chroot": ["a"]})
+
+    assert workflow.run_bootstrap(plan, node_, 100, workflow.ApplyOptions(replan=True), Say()) is True
+
+    assert bootstrap_calls[0]["resume"].phase == CHROOT
+
+
+def test_a_resume_that_is_not_confirmed_runs_nothing(bootstrap_calls):
+    node_, api = connection(resume_node("proxmox-cli: before bootstrap boot script 1/2"))
+    options = workflow.ApplyOptions(replan=True, confirm_replan=lambda question: False)
+
+    with pytest.raises(ApplyError, match="not confirmed; the bootstrap was not resumed"):
+        workflow.run_bootstrap(plan_for(), node_, 100, options, Say())
+
+    assert bootstrap_calls == [] and api.snapshot_writes == []
+
+
+def test_replan_without_a_failed_bootstrap_says_so_and_runs_nothing(bootstrap_calls):
+    node_, _api = connection(resume_node())
+    say = Say()
+
+    ran = workflow.run_bootstrap(plan_for(), node_, 100, workflow.ApplyOptions(replan=True), say)
+
+    assert ran is False and bootstrap_calls == []
+    assert any("no failed bootstrap to resume" in message for message in say.messages)
+
+
+def test_an_existing_ct_is_not_bootstrapped_without_bootstrap_or_replan(bootstrap_calls):
+    node_, _api = connection(resume_node("proxmox-cli: before bootstrap boot script 1/2"))
+    say = Say()
+
+    assert workflow.run_bootstrap(plan_for(), node_, 100, workflow.ApplyOptions(), say) is False
+
+    assert bootstrap_calls == []
+    assert "--replan resumes one that failed" in say.messages[0]
+
+
+def test_bootstrap_runs_everything_even_with_replan(bootstrap_calls):
+    node_, _api = connection(resume_node("proxmox-cli: before bootstrap boot script 2/2"))
+
+    options = workflow.ApplyOptions(replan=True, bootstrap=True)
+    workflow.run_bootstrap(plan_for(), node_, 100, options, Say())
+
+    assert bootstrap_calls[0]["resume"] is None
+
+
+def test_a_new_ct_is_bootstrapped_from_the_start_whatever_snapshots_it_has(bootstrap_calls):
+    node_, _api = connection(resume_node("proxmox-cli: before bootstrap boot script 2/2"))
+
+    workflow.run_bootstrap(plan_for("create"), node_, 100, workflow.ApplyOptions(replan=True), Say())
+
+    assert bootstrap_calls[0]["resume"] is None
+
+
+def test_the_earlier_snapshots_that_cannot_be_removed_are_a_warning(caplog):
+    api = FakeApi({f"DELETE {SNAP}/proxmox-1": ResourceException(500, "E", "busy")})
+    snapshots = Snapshots(api, progress=print, timing=NO_SLEEP)
+    snapshots.bind("pve", 100)
+
+    snapshots.remove_earlier(("proxmox-1",))
+
+    assert "the snapshot proxmox-1 of CT 100 stays (remove it yourself)" in caplog.text

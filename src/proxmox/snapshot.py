@@ -28,7 +28,7 @@ from proxmox.ct_state import KIND_CT, KIND_VM, GuestKind, guest_path
 from proxmox.destroy import referenced_disks
 from proxmox.pve import Api
 from proxmox.report import Progress, sanitize
-from proxmox.tasks import DEFAULT_TIMING, ApplyError, Timing, api_errors, run_task
+from proxmox.tasks import DEFAULT_TIMING, ApplyError, TaskUnfinished, Timing, api_errors, run_task
 
 SNAPSHOT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")  # what Proxmox accepts
 NAME_PREFIX = "proxmox"
@@ -236,13 +236,41 @@ class Snapshots:
 
     @contextmanager
     def _around(self, what: str) -> Generator[Attempt]:
-        name = self.create(f"proxmox-cli: before {what}")
-        self.kept.append(name)
+        name = self._next_name()
+        self.kept.append(name)  # named before it exists: an interrupt or a timeout while it is made must not lose it
+        try:
+            self.create(f"proxmox-cli: before {what}", name)
+        except TaskUnfinished, KeyboardInterrupt:
+            raise  # it may exist (or soon will): it stays in ``kept``, and is named
+        except BaseException:
+            self._forget_unless_present(name)
+            raise
         attempt = Attempt(name)
         yield attempt  # an exception goes on to ``run``, which names the snapshots that were kept
         if attempt.ok and not self.options.nested:
-            self.delete(name)
+            self._remove(name)
+
+    def _forget_unless_present(self, name: str) -> None:
+        """The snapshot was not made (the call failed): stop naming it, unless the list says it is there."""
+        try:
+            present = any(entry.get("name") == name for entry in self.entries())
+        except ApplyError:
+            present = True  # cannot tell: better to name a snapshot that is not there than to lose one that is
+        if not present:
             self.kept.remove(name)
+
+    def _remove(self, name: str, *, announce: bool = True) -> None:
+        """Delete a snapshot of this run that did its job. A failure is a warning: the change itself worked.
+
+        ``announce`` says so for this one snapshot (nested mode says it once, for all of them, in ``finish``).
+        """
+        try:
+            self.delete(name)
+        except ApplyError as exc:
+            logger.warning("the snapshot %s of %s %s stays (remove it yourself): %s", name, self.noun, self.vmid, exc)
+            return
+        self.kept.remove(name)
+        if announce:
             self.progress(f"Removed snapshot {name}.")
 
     def run(self, action: Callable[[], int]) -> int:
@@ -265,10 +293,24 @@ class Snapshots:
     def finish(self) -> None:
         """Remove the snapshots that ``nested`` kept (everything went well)."""
         for name in list(self.kept):
-            self.delete(name)
-            self.kept.remove(name)
-        if self.options.enabled and self.options.nested:
+            self._remove(name, announce=False)
+        if self.options.enabled and self.options.nested and not self.kept:
             self.progress("Removed the snapshots of this run.")
+
+    def remove_earlier(self, names: tuple[str, ...]) -> None:
+        """Remove snapshots of an earlier run that did their job (the user asked for it: a resumed bootstrap).
+
+        A failure is a warning, as for the snapshots of this run.
+        """
+        for name in names:
+            try:
+                self.delete(name)
+            except ApplyError as exc:
+                logger.warning(
+                    "the snapshot %s of %s %s stays (remove it yourself): %s", name, self.noun, self.vmid, exc
+                )
+            else:
+                self.progress(f"Removed snapshot {name} of the earlier run.")
 
     def report_kept(self) -> None:
         """Name the snapshots that stay because a change failed, and how to go back."""

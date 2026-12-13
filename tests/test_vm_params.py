@@ -162,6 +162,16 @@ def test_every_option_of_a_new_vm():
     assert resize == Step("PUT", "nodes/pve/qemu/205/resize", {"disk": "scsi0", "size": "32G"}, "grow scsi0 to 32G")
 
 
+def test_no_parameter_is_a_boolean():
+    """``True == 1`` hides it in a dict comparison, but a step with a boolean is refused when it is applied."""
+    (create, *_) = create_steps("pve", 205, canonicalize(parse(FULL_VM)))
+    update_params = config_step(only(DEBIAN, cpu={**DEBIAN["cpu"], "numa": True})).params
+
+    for params in (create.params, update_params):
+        assert params["numa"] == 1
+        assert [key for key, value in params.items() if isinstance(value, bool)] == []
+
+
 def test_an_empty_hotplug_and_empty_lists_when_creating():
     params = create_steps("pve", 1, canon("hotplug = []\ntags = []\nboot_order = []\n"))[0].params
 

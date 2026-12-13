@@ -13,6 +13,7 @@ interrupt (Ctrl-C) stops it as well, and says how far it got.
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,8 @@ def apply_plan(
     timing: Timing = DEFAULT_TIMING,
     snapshots: Snapshots | None = None,
     select: Selection | None = None,
+    confirm_replan: Callable[[str], bool] | None = None,
+    choose_vmid: Callable[[str, int, int], int] | None = None,
 ) -> ApplyResult:
     """Apply ``plan`` through ``api`` (a proxmoxer API), reporting what happens to ``progress``.
 
@@ -116,6 +119,13 @@ def apply_plan(
     node (which still has to be as it was planned: the drift check is the same) with only those changes, and
     that plan is applied; what was left out is in ``ApplyResult.not_applied``. A plan that creates a CT cannot
     be applied in parts.
+
+    ``confirm_replan`` (if given) is asked before a plan that was made again (``force``, after the node changed) is
+    applied, once that plan is shown; without it nothing is asked (``--force``).
+
+    ``choose_vmid`` (if given) is asked for another ID, with ``cluster/nextid``'s answer as the default, when the ID
+    of a guest to create is taken (a plan with a fixed ID: before anything is done; one without: when the create
+    step finds the ID it was given used meanwhile); without it that is an error.
 
     ``shell`` is the SSH login to the node, which the raw LXC options need. ``snapshots`` guards every step
     except the creation of the CT (and the destruction of a disk, which a snapshot would keep alive): a
@@ -135,6 +145,8 @@ def apply_plan(
         raise ApplyError(f"the plan cannot be applied: {exc}") from exc
 
     reader = PveReader(api, shell)
+    if choose_vmid is not None:
+        plan = _with_free_vmid(plan, reader, api, kind, choose_vmid, confirm, progress)
     final, replanned = _verified_plan(
         plan, reader, kind, force=force, confirm=confirm, progress=progress, select=select
     )
@@ -145,12 +157,57 @@ def apply_plan(
         return ApplyResult(final.vmid, 0, [], replanned, final.deselected)
 
     progress(render_plan(final, color=color))
+    if (
+        replanned
+        and confirm_replan is not None
+        and not confirm_replan("Apply this plan, made again against the node as it is now?")
+    ):
+        raise ApplyError("not confirmed; nothing was applied")
     nodes = reader.nodes()
     if final.node not in nodes:
         raise ApplyError(
             f"the plan is for node {final.node!r}, which is not a node of this cluster ({', '.join(nodes)})"
         )
     vmid = final.vmid if final.vmid is not None else _next_vmid(api, kind.noun)
+    while True:
+        try:
+            steps = _run_steps(
+                final, vmid, api, reader, kind, shell, timing, snapshots, select, replanned, confirm, progress
+            )
+            break
+        except _IdTaken as taken:
+            if choose_vmid is None:
+                raise taken.error from None
+            vmid = choose_vmid(kind.noun, vmid, _next_vmid(api, kind.noun))
+            progress(f"Creating the {kind.noun} with ID {vmid} instead.")
+
+    remaining, not_applied = _remaining_changes(final, vmid, reader, kind, select)
+    return ApplyResult(vmid, steps, remaining, replanned, not_applied)
+
+
+class _IdTaken(Exception):
+    """The create step failed because the ID it was given is used now (``error`` is what to say otherwise)."""
+
+    def __init__(self, error: ApplyError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+def _run_steps(
+    final: Plan,
+    vmid: int,
+    api: Api,
+    reader: PveReader,
+    kind: GuestType,
+    shell: Shell | None,
+    timing: Timing,
+    snapshots: Snapshots | None,
+    select: Selection | None,
+    replanned: bool,
+    confirm: Confirm,
+    progress: Progress,
+) -> int:
+    """Check and run the steps of ``final`` for the guest ``vmid``; how many were run."""
     steps = [_substitute(step, vmid) for step in final.steps]
     _validate_steps(steps, final.node, vmid, kind)
     if select is None and not replanned:  # the steps are the stored ones: they must be what ``desired`` gives
@@ -159,6 +216,7 @@ def apply_plan(
 
     if snapshots is not None:
         snapshots.bind(final.node, vmid)
+    lock = _ConfigLock.for_steps(api, steps, final.node, vmid, final.kind) if snapshots is not None else None
     progress(f"\nApplying {len(steps)} step(s) to {kind.noun} {vmid} on node {final.node}:")
     for index, step in enumerate(steps, start=1):
         progress(f"[{index}/{len(steps)}] {step.description}")
@@ -167,17 +225,22 @@ def apply_plan(
         started = time.monotonic()
         try:
             what = f"step {index}: {step.description}"
+            if lock is not None:
+                lock.check(step)
             _run_guarded(api, step, shell, final.node, vmid, timing, snapshots, what, kind=final.kind)
+            if lock is not None:
+                lock.refresh()
         except ApplyError as exc:
-            raise ApplyError(f"{where} failed: {exc}; {applied}") from exc
+            error = ApplyError(f"{where} failed: {exc}; {applied}")
+            if index == 1 and _id_was_taken(final, vmid, reader):
+                raise _IdTaken(error) from exc
+            raise error from exc
         except KeyboardInterrupt as exc:
             raise ApplyInterrupted(
                 f"interrupted during {where}, which may or may not have taken effect; {applied}"
             ) from exc
         log.debug("%s %s %s (%.2f s)", step.method, step.path, redact(step.params), time.monotonic() - started)
-
-    remaining, not_applied = _remaining_changes(final, vmid, reader, kind, select)
-    return ApplyResult(vmid, len(steps), remaining, replanned, not_applied)
+    return len(steps)
 
 
 # --- is the node still as planned? -----------------------------------------------------
@@ -370,6 +433,46 @@ def _with_current_digest(plan: Plan, api_digest: str | None) -> Plan:
 # --- running the steps -----------------------------------------------------------------
 
 
+def _id_was_taken(plan: Plan, vmid: int, reader: PveReader) -> bool:
+    """A guest was to be created under an ID that ``cluster/nextid`` gave, and somebody else's guest has it now."""
+    if plan.action != ACTION_CREATE or plan.vmid is not None:
+        return False
+    try:
+        guest = reader.find_guest(vmid)
+    except api_errors():
+        return False
+    return guest is not None and guest.name != plan.hostname
+
+
+def _with_free_vmid(
+    plan: Plan,
+    reader: PveReader,
+    api: Api,
+    kind: GuestType,
+    choose_vmid: Callable[[str, int, int], int],
+    confirm: Confirm,
+    progress: Progress,
+) -> Plan:
+    """A plan that creates a guest with a fixed ID that is used now: ask for another ID and plan with that."""
+    if plan.action != ACTION_CREATE or plan.vmid is None:
+        return plan
+    taken = plan.vmid
+    chosen = taken
+    while any(guest.vmid == chosen for guest in reader.guests()):
+        chosen = choose_vmid(kind.noun, chosen, _next_vmid(api, kind.noun))
+    if chosen == taken:
+        return plan
+    progress(f"Creating the {kind.noun} with ID {chosen} instead of {taken}.")
+    config = {**plan.config, "vmid": chosen} if "vmid" in plan.config else plan.config
+    fresh = replan(
+        replace(plan, vmid=chosen, desired={**plan.desired, "vmid": chosen}, config=config), reader, confirm=confirm
+    )
+    if not fresh.ok:
+        failed = "; ".join(check.detail for check in fresh.failed_checks)
+        raise ApplyError(f"the configuration cannot be applied with ID {chosen}: {failed}")
+    return fresh
+
+
 def _next_vmid(api: Api, noun: str) -> int:
     try:
         return int(api("cluster/nextid").get())
@@ -556,14 +659,57 @@ def _run_guarded(
         _run(api, _with_fresh_digest(api, step, node, vmid, kind), shell, node, vmid, timing, kind)
 
 
+class _ConfigLock:
+    """Proxmox's config digest as this run knows it: the optimistic lock must survive the snapshots.
+
+    A config update carries the digest of the config it was planned against, and Proxmox refuses it if the config
+    has changed since. A snapshot changes the config as well, so before each guarded step the digest is read again
+    (``_with_fresh_digest``) and that is what the update carries: the lock would be gone. So the digest read
+    *before* the snapshot is compared with the one this run expects (the one it saw after its own last step): a
+    change by somebody else in between stops the apply. Only the time of the snapshot itself is left open.
+    """
+
+    def __init__(self, api: Api, node: str | None, vmid: int, kind: str, expected: str) -> None:
+        self.api, self.node, self.vmid, self.kind, self.expected = api, node, vmid, kind, expected
+
+    @classmethod
+    def for_steps(cls, api: Api, steps: list[Step], node: str | None, vmid: int, kind: str) -> _ConfigLock | None:
+        """The lock for the digest the steps carry, or None if none does (nothing is locked then)."""
+        expected = next((str(step.params["digest"]) for step in steps if step.params.get("digest")), None)
+        return cls(api, node, vmid, kind, expected) if expected is not None else None
+
+    def _read(self) -> str | None:
+        return _read_digest(self.api, self.node, self.vmid, self.kind)
+
+    def check(self, step: Step) -> None:
+        """Before a step that carries the digest: the config must be as this run left it."""
+        if not step.params.get("digest"):
+            return
+        live = self._read()
+        if live is not None and live != self.expected:
+            raise StateChangedError(
+                [f"the config of {GuestKind(self.kind).noun} {self.vmid} was changed by somebody else during the apply"]
+            )
+
+    def refresh(self) -> None:
+        """After a step: what the config looks like now is what the next step expects (the step changed it)."""
+        live = self._read()
+        if live is not None:
+            self.expected = live
+
+
+def _read_digest(api: Api, node: str | None, vmid: int, kind: str) -> str | None:
+    try:
+        return api(guest_path(str(node), kind, vmid, "config")).get().get("digest") or None
+    except api_errors() as exc:
+        raise ApplyError(f"cannot read the config digest of {GuestKind(kind).noun} {vmid}: {exc}") from exc
+
+
 def _with_fresh_digest(api: Api, step: Step, node: str | None, vmid: int, kind: str = KIND_CT) -> Step:
     """Taking a snapshot changes the guest's config file, so Proxmox's digest (the lock of a config update) moves."""
     if "digest" not in step.params:
         return step
-    try:
-        digest = api(guest_path(str(node), kind, vmid, "config")).get().get("digest")
-    except api_errors() as exc:
-        raise ApplyError(f"cannot read the config digest of {GuestKind(kind).noun} {vmid}: {exc}") from exc
+    digest = _read_digest(api, node, vmid, kind)
     return replace(step, params={**step.params, "digest": digest}) if digest else step
 
 

@@ -336,7 +336,7 @@ Apply a diff file (made by \`ct plan --output\`), unless the node changed since 
 :   apply only these parts of the diff file, by their HCL path, comma separated (or repeat the option): a block (network, rootfs, firewall), one item (network.net0 or network.eth0, mount\_point\[/srv\]) or one option (rootfs.size, network.net0.bridge, firewall.rule\[2\], firewall.alias.lan). An option can also be given a value for this apply, PATH=VALUE (hostname=web, network.net0.bridge='testbridge', tags=\["a","b"\]); the diff file itself is not changed, and the assigned option is applied with the selected parts. The rest of the diff file is not applied (and listed afterwards); the node still has to be as planned. Only for a CT that exists: a new CT can only be created fully. A label with a dot goes in brackets, network\[eth0.100\]; a value with a comma goes in quotes
 
 **--replan**
-:   apply even if the node has changed since the plan was made: plan the configuration again
+:   apply even if the node has changed since the plan was made: plan the configuration again (it is shown and you are asked, unless --force), and resume a failed bootstrap of an existing CT from the script that failed
 
 **--trust-plan**
 :   apply a plan that is not signed with this machine's plan key (~/.config/proxmox/plan.key), e.g. one stored elsewhere. Only for diff files you trust
@@ -626,7 +626,7 @@ Apply a diff file (made by \`vm plan --output\`), unless the node changed since 
 :   boot the VM afterwards, whatever \`boot\` in the configuration says
 
 **--replan**
-:   apply even if the node has changed since the plan was made: plan the configuration again
+:   apply even if the node has changed since the plan was made: plan the configuration again (it is shown and you are asked, unless --force), and resume a failed bootstrap of an existing CT from the script that failed
 
 **--trust-plan**
 :   apply a plan that is not signed with this machine's plan key (~/.config/proxmox/plan.key), e.g. one stored elsewhere. Only for diff files you trust

@@ -206,7 +206,7 @@ def _config_params(desired: Mapping[str, Any]) -> dict[str, Any]:
     cpu = desired.get("cpu", {})
     for key, api in _CPU_PARAMS.items():
         if key in cpu:
-            params[api] = cpu[key]
+            params[api] = api_value(cpu[key])
     if "type" in cpu:
         params["cpu"] = cpu["type"]
     for key, api in _MEMORY_PARAMS.items():
@@ -298,9 +298,9 @@ def _update_config(
     for change in changes:
         block, _, key = change.path.partition(".")
         if block == "cpu":
-            put("cpu" if key == "type" else _CPU_PARAMS[key], change.after)
+            put("cpu" if key == "type" else _CPU_PARAMS[key], api_value(change.after))
         elif block == "memory":
-            put(_MEMORY_PARAMS[key], change.after)
+            put(_MEMORY_PARAMS[key], api_value(change.after))
     if "startup" in touched:
         put("startup", startup_string({**current.get("startup", {}), **desired["startup"]}))
     if "agent" in touched:

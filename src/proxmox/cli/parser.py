@@ -780,7 +780,11 @@ def _add_apply(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> Non
     parser.add_argument(
         "--replan",
         action="store_true",
-        help="apply even if the node has changed since the plan was made: plan the configuration again",
+        help=(
+            "apply even if the node has changed since the plan was made: plan the configuration again (it is "
+            "shown and you are asked, unless --force), and resume a failed bootstrap of an existing CT from the "
+            "script that failed"
+        ),
     )
     parser.add_argument(
         "--trust-plan",

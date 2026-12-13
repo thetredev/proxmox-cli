@@ -18,6 +18,7 @@ Every wait takes a `Timing`: the clock and the pause are injectable, so tests ne
 - `DEFAULT_TASK_TIMEOUT`
 - `DEFAULT_POLL_INTERVAL`
 - `FIRST_POLL_INTERVAL`
+- `MAX_POLL_ERRORS`
 - `DEFAULT_TIMING`
 
 ## Public
@@ -46,6 +47,22 @@ class ApplyError(Exception)
 ```
 
 A change on the node failed, or did not finish in time.
+
+### class `TaskUnfinished`
+
+```python
+class TaskUnfinished(ApplyError)
+```
+
+The task's end was not seen (it did not finish in time, or its state could not be read): it may still run.
+
+### `is_transient`
+
+```python
+def is_transient(exc: Exception) -> bool
+```
+
+Whether a failed API call may work if it is tried again: no answer, or a server error (not a refusal).
 
 ### class `Timing`
 
@@ -101,7 +118,7 @@ if given.
 ### `wait_until`
 
 ```python
-def wait_until(look: Callable[[], str | None], *, timeout: float, timing: Timing=DEFAULT_TIMING, timed_out: Callable[[str], str]) -> None
+def wait_until(look: Callable[[], str | None], *, timeout: float, timing: Timing=DEFAULT_TIMING, timed_out: Callable[[str], str], error: type[ApplyError]=ApplyError) -> None
 ```
 
 Call `look` until it returns None (done), for at most `timeout` seconds.
@@ -115,7 +132,10 @@ timeout the ApplyError says `timed_out(<what look saw last>)`.
 def wait_for_task(api: Api, upid: str, timing: Timing=DEFAULT_TIMING) -> None
 ```
 
-Wait for the task `upid` to end; ApplyError if it failed or took too long.
+Wait for the task `upid` to end; ApplyError if it failed, TaskUnfinished if its end was not seen.
+
+A look that fails for a moment (no answer, a server error) is repeated: up to `MAX_POLL_ERRORS` looks in a
+row, within the timeout. The task itself goes on whatever happens to the looks, so giving up says so.
 
 ## Internal
 

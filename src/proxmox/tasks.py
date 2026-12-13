@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 DEFAULT_TASK_TIMEOUT = 1800.0  # seconds; creating a CT from a large template can take a while
 DEFAULT_POLL_INTERVAL = 2.0  # the longest pause between two looks
 FIRST_POLL_INTERVAL = 0.25  # most tasks end within a second: look early, then less often
+MAX_POLL_ERRORS = 5  # failed looks at a task, one after the other, before the wait gives up (the task goes on)
 
 
 def real_sleep(seconds: float) -> None:
@@ -40,6 +41,17 @@ def api_errors() -> tuple[type[Exception], ...]:
 
 class ApplyError(Exception):
     """A change on the node failed, or did not finish in time."""
+
+
+class TaskUnfinished(ApplyError):
+    """The task's end was not seen (it did not finish in time, or its state could not be read): it may still run."""
+
+
+def is_transient(exc: Exception) -> bool:
+    """Whether a failed API call may work if it is tried again: no answer, or a server error (not a refusal)."""
+    if isinstance(exc, ResourceException):
+        return exc.status_code >= 500
+    return isinstance(exc, requests.RequestException)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +115,7 @@ def wait_until(
     timeout: float,
     timing: Timing = DEFAULT_TIMING,
     timed_out: Callable[[str], str],
+    error: type[ApplyError] = ApplyError,
 ) -> None:
     """Call ``look`` until it returns None (done), for at most ``timeout`` seconds.
 
@@ -113,20 +126,35 @@ def wait_until(
     intervals = timing.intervals()
     while (seen := look()) is not None:
         if timing.monotonic() >= deadline:
-            raise ApplyError(timed_out(seen))
+            raise error(timed_out(seen))
         timing.sleep(next(intervals))
 
 
 def wait_for_task(api: Api, upid: str, timing: Timing = DEFAULT_TIMING) -> None:
-    """Wait for the task ``upid`` to end; ApplyError if it failed or took too long."""
+    """Wait for the task ``upid`` to end; ApplyError if it failed, TaskUnfinished if its end was not seen.
+
+    A look that fails for a moment (no answer, a server error) is repeated: up to ``MAX_POLL_ERRORS`` looks in a
+    row, within the timeout. The task itself goes on whatever happens to the looks, so giving up says so.
+    """
     node = upid.split(":")[1]
     started = timing.monotonic()
+    failures = 0
 
     def look() -> str | None:
+        nonlocal failures
         try:
             status = api(f"nodes/{node}/tasks/{upid}/status").get() or {}
         except api_errors() as exc:
-            raise ApplyError(f"cannot read the state of task {upid}: {exc}") from exc
+            failures += 1
+            if not is_transient(exc):
+                raise ApplyError(f"cannot read the state of task {upid}: {exc}") from exc
+            if failures >= MAX_POLL_ERRORS:
+                raise TaskUnfinished(
+                    f"cannot read the state of task {upid} ({failures} tries): {exc}; the task may still be running"
+                ) from exc
+            log.debug("looking at task %s failed (try %d of %d): %s", upid, failures, MAX_POLL_ERRORS, exc)
+            return "unreadable"
+        failures = 0
         if status.get("status") != "stopped":
             return "running"
         exitstatus = str(status.get("exitstatus", ""))
@@ -138,7 +166,10 @@ def wait_for_task(api: Api, upid: str, timing: Timing = DEFAULT_TIMING) -> None:
         look,
         timeout=timing.task_timeout,
         timing=timing,
-        timed_out=lambda _seen: f"task {upid} did not finish within {timing.task_timeout:g} seconds",
+        timed_out=lambda _seen: (
+            f"task {upid} did not finish within {timing.task_timeout:g} seconds; it may still be running on the node"
+        ),
+        error=TaskUnfinished,
     )
     log.debug("task %s finished (%.2f s)", upid, timing.monotonic() - started)
 

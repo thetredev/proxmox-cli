@@ -37,6 +37,11 @@ def lab_config(config: pytest.Config) -> LabConfig:
     return LabConfig.from_env(e2e_environment(ENV_FILE), software=software(config))
 
 
+def writes_api_schema(config: pytest.Config) -> bool:
+    """Whether ``tests/pve_api_data.py`` is to be written again from the lab (``--write-api-schema``)."""
+    return bool(config.getoption("write_api_schema"))
+
+
 def only(config: pytest.Config) -> bool:
     """Whether nothing but the end-to-end tests runs (``--end-to-end-only``)."""
     return bool(config.getoption("end_to_end_only"))
@@ -63,6 +68,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "run the end-to-end lab without KVM (-accel tcg -cpu max): the guest is emulated, so it is much slower "
             f"and the boot and shutdown timeouts are longer. Only matters when the end-to-end tests run ({OPTION} "
             f"or {ONLY_OPTION}); on its own it does nothing"
+        ),
+    )
+    group.addoption(
+        "--write-api-schema",
+        action="store_true",
+        default=False,
+        dest="write_api_schema",
+        help=(
+            "developer only: with the end-to-end tests, write tests/pve_api_data.py again from the lab's API schema "
+            "(the version and the time it came from go into the file) instead of checking it"
         ),
     )
     group.addoption(

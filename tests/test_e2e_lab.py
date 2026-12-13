@@ -465,6 +465,7 @@ def test_the_options_are_registered():
         "end_to_end": ("--end-to-end",),
         "end_to_end_only": ("--end-to-end-only",),
         "software": ("--software",),
+        "write_api_schema": ("--write-api-schema",),
     }
     assert all(kwargs["action"] == "store_true" and kwargs["default"] is False for _, kwargs in added)
 

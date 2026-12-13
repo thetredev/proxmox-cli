@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from proxmox.apply import ApplyResult, apply_plan
-from proxmox.bootstrap import ConfirmOffline, bootstrap_ct, internet_check
+from proxmox.bootstrap import ConfirmOffline, ResumePoint, bootstrap_ct, find_resume_point, internet_check
 from proxmox.config import ConfigError, Settings
 from proxmox.configure import DEFAULT_WAIT_TIMEOUT, INTERNET_HOST, VIA_AUTO, NodeLogin, check_internet, configure
 from proxmox.ct import config_digest
@@ -33,7 +33,9 @@ from proxmox.tasks import ApplyError
 class ApplyOptions:
     """What the command line asks of an apply (see ``proxmox ct --help``)."""
 
-    replan: bool = False  # apply a diff file even if the node changed (plan again)
+    replan: bool = False  # apply a diff file even if the node changed (plan again), and resume a failed bootstrap
+    confirm_replan: Callable[[str], bool] | None = None  # asked before that; None: not at all (--force)
+    choose_vmid: Callable[[str, int, int], int] | None = None  # (noun, taken ID, next free ID) -> ID; None: fail
     boot: bool = False  # boot the CT afterwards, whatever `boot` says
     bootstrap: bool = False  # run the bootstrap block for an existing CT too
     bootstrap_internet: bool | None = None  # overrides `bootstrap { internet { check } }`
@@ -123,12 +125,21 @@ def run_bootstrap(
         if options.bootstrap:
             reporter("--bootstrap: the configuration has no bootstrap block.")
         return False
-    if plan.action != ACTION_CREATE and not options.bootstrap:
-        reporter("Not running the bootstrap block: the CT already existed (--bootstrap runs it anyway).")
+    resuming = plan.action != ACTION_CREATE and not options.bootstrap and options.replan
+    if plan.action != ACTION_CREATE and not options.bootstrap and not options.replan:
+        reporter(
+            "Not running the bootstrap block: the CT already existed "
+            "(--bootstrap runs it anyway, --replan resumes one that failed)."
+        )
         return False
     guest = PveReader(node.client).find_guest(vmid)
     if guest is None:
         raise ApplyError(f"cannot bootstrap CT {vmid}: it does not exist")
+    earlier = snapshots or Snapshots(node.client, progress=reporter, kind=plan.kind)  # also looks at the old ones
+    earlier.bind(guest.node, guest.vmid)
+    resume = _resume_point(guest, options, reporter, earlier) if resuming else None
+    if resuming and resume is None:
+        return False
     internet = internet_check(block, check=options.bootstrap_internet, host=options.ping)
     reporter(f"\nBootstrapping {guest.label} with these scripts (as root on node {guest.node}):")
     reporter("\n".join(bootstrap_lines(block) or ["  (none)"]))
@@ -142,15 +153,43 @@ def run_bootstrap(
         internet=internet,
         confirm_offline=options.confirm_offline,
         snapshots=snapshots,
+        resume=resume,
     )
+    if resume is not None:  # the snapshots of the failed run did their job
+        earlier.remove_earlier(resume.snapshots)
     return True
+
+
+def _resume_point(guest: Guest, options: ApplyOptions, reporter: Reporter, snapshots: Snapshots) -> ResumePoint | None:
+    """Where a failed bootstrap of the existing CT stopped (``--replan``), after the question; None if it did not."""
+    point = find_resume_point(snapshots)
+    if point is None:
+        reporter(
+            "--replan: no failed bootstrap to resume (it leaves a snapshot before each script, so a bootstrap that "
+            "ran with --snapshots off cannot be resumed; --bootstrap runs all scripts again)."
+        )
+        return None
+    reporter(f"The bootstrap of {guest.label} stopped at {point}: it is resumed with that script.")
+    if options.confirm_replan is not None and not options.confirm_replan(f"Resume the bootstrap at {point}?"):
+        raise ApplyError("not confirmed; the bootstrap was not resumed")
+    return point
 
 
 def apply_rounds(
     plan: Plan, node: Connection, options: ApplyOptions, reporter: Reporter, snapshots: Snapshots | None = None
 ) -> tuple[int, int | None]:
     """Apply the plan, then plan again and apply what is left; (exit status, CT ID)."""
-    result = _apply(plan, node, options.replan, options.confirm, reporter, snapshots, options.select)
+    result = _apply(
+        plan,
+        node,
+        options.replan,
+        options.confirm,
+        reporter,
+        snapshots,
+        options.select,
+        options.confirm_replan,
+        options.choose_vmid,
+    )
     if options.select is not None:
         return _finish_selection(result, options.select, reporter), result.vmid
     if result.executed == 0:
@@ -191,6 +230,8 @@ def _apply(
     reporter: Reporter,
     snapshots: Snapshots | None,
     select: Selection | None = None,
+    confirm_replan: Callable[[str], bool] | None = None,
+    choose_vmid: Callable[[str, int, int], int] | None = None,
 ) -> ApplyResult:
     return apply_plan(
         plan,
@@ -202,6 +243,8 @@ def _apply(
         color=reporter.color,
         snapshots=snapshots,
         select=select,
+        confirm_replan=confirm_replan,
+        choose_vmid=choose_vmid,
     )
 
 
@@ -235,6 +278,13 @@ def apply_again(
     so the second plan is made against the node as it is now. This happens once.
     """
     path = Path(plan.config_file)
+    if not path.is_file():
+        reporter(
+            f"\nNot planning again: the configuration file {plan.config_file} was not found "
+            "(the first round was applied). Say where it is by applying it directly: "
+            f"proxmox {GuestKind(plan.kind).command} apply <path to the configuration file> --plan"
+        )
+        return 1
     reason = _changed_since(path, plan.config_sha256)
     if reason is not None:
         reporter(f"\nNot planning again: {plan.config_file} changed since the plan was made: {reason}.")

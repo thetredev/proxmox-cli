@@ -6,7 +6,7 @@ import pytest
 from fake_pve import ALMA_CONFIG, TEMPLATE, FakeApi, forbidden, node_responses
 from hcl_helpers import canon
 from proxmox.ct_checks import Probe, Unavailable, run_checks
-from proxmox.ct_model import config_from_api, diff_config
+from proxmox.ct_model import complete_with_defaults, config_from_api, diff_config
 from proxmox.ct_state import PveReader
 from proxmox.plan_model import CHECK_FAILED, CHECK_OK, CHECK_UNCHECKED
 
@@ -252,6 +252,20 @@ def test_timezone_is_only_checked_for_zones_other_than_host_and_utc():
 
     assert status(zone, "timezone") == CHECK_UNCHECKED
     assert "timezone" not in host and "timezone" not in utc
+
+
+def test_removing_a_hookscript_or_a_timezone_checks_nothing():
+    """A CT that has them, and a file that leaves them out: the options are reset, there is no value to look up."""
+    live = {**ALMA_CONFIG, "hookscript": "local:snippets/hook.pl", "timezone": "Europe/Berlin"}
+    current = config_from_api(copy.deepcopy(live))[0]
+    desired = complete_with_defaults(canon(), current)
+    changes = diff_config(desired, current, existing=True)
+    api = FakeApi(node_responses())
+
+    checks = run_checks(desired, current, changes, Probe(PveReader(api), "pve"), create=False)
+
+    assert {"hookscript", "timezone"} <= {change.path for change in changes}
+    assert not any(check.subject in ("hookscript", "timezone") for check in checks)
 
 
 # --- the firewall ----------------------------------------------------------------------

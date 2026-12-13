@@ -133,9 +133,9 @@ def run_checks(
         checks.append(Check(f"device[{label}]", CHECK_UNCHECKED, f"whether {label} exists {_SHELL}"))
     for label in bridge_changes(changes, desired.get("networks", {}), create):
         checks.extend(check_bridge(label, desired["networks"][label]["bridge"], probe))
-    if "hookscript" in scope:
+    if "hookscript" in scope and desired.get("hookscript"):  # not when it is removed
         checks.extend(_check_hookscript(desired["hookscript"], probe))
-    if "timezone" in scope and desired["timezone"] not in ("host", "UTC"):
+    if "timezone" in scope and desired.get("timezone") not in (None, "host", "UTC"):  # None: it is removed
         detail = f"whether the zone {desired['timezone']!r} exists {_SHELL}"
         checks.append(Check("timezone", CHECK_UNCHECKED, detail))
     if "firewall" in scope:

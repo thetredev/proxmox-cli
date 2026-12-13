@@ -5,11 +5,13 @@ Questions go to standard error, like all messages: standard output is for result
 """
 
 import sys
+from collections.abc import Callable
 
 from proxmox.bootstrap import ConfirmOffline
 from proxmox.ct_state import Guest
 from proxmox.plan import Confirm, PlanError
 from proxmox.power import SHUTDOWN, STOP
+from proxmox.validation_common import MAX_VMID, MIN_VMID
 
 STOP_PROMPT = (
     "{noun} {vmid} is running and has to be stopped first. Shut it down? "
@@ -49,6 +51,50 @@ def confirmer(assume_yes: bool) -> Confirm:
         return ask(f"{question} [y/N]") in ("y", "yes")
 
     return confirm
+
+
+def replan_confirmer(assume_yes: bool) -> Callable[[str], bool]:
+    """Ask before something that ``--replan`` brings in (the configuration planned again, a resumed bootstrap).
+
+    ``--force`` does not ask at all (the apply is not given this confirmer then); ``--yes`` answers yes;
+    without a terminal and without either it is an error.
+    """
+
+    def confirm(question: str) -> bool:
+        if assume_yes:
+            say(f"{question} yes (--yes)")
+            return True
+        if not can_ask():
+            raise PlanError(f"{question} Cannot ask here; pass --yes (or --force) to go on")
+        return ask(f"{question} [y/N]") in ("y", "yes")
+
+    return confirm
+
+
+def vmid_chooser(assume_yes: bool) -> Callable[[str, int, int], int]:
+    """Ask for another ID when the one a new guest was to get is taken: ``(noun, taken, suggested) -> ID``.
+
+    ``suggested`` (what ``cluster/nextid`` answered) is the default, taken on Enter. ``--yes`` / ``--force``
+    take it without asking; without a terminal and without either it is an error.
+    """
+
+    def choose(noun: str, taken: int, suggested: int) -> int:
+        question = f"{noun} ID {taken} is already in use. Use ID: [{suggested}]"
+        if assume_yes:
+            say(f"{question} {suggested} (--yes)")
+            return suggested
+        if not can_ask():
+            raise PlanError(f"{noun} ID {taken} is already in use. Cannot ask here; pass --yes to use ID {suggested}")
+        for _ in range(3):
+            answer = ask(question)
+            if not answer:
+                return suggested
+            if answer.isdigit() and MIN_VMID <= int(answer) <= MAX_VMID:
+                return int(answer)
+            say(f"{answer!r} is not an ID ({MIN_VMID} to {MAX_VMID}).")
+        raise PlanError("no valid ID was given; nothing was applied")
+
+    return choose
 
 
 def offline_confirmer(assume_yes: bool) -> ConfirmOffline:

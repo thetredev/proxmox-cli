@@ -81,7 +81,7 @@ How the node differs from the state the plan was made from.
 ### `apply_plan`
 
 ```python
-def apply_plan(plan: Plan, api: Api, *, force: bool, confirm: Confirm, progress: Progress, color: bool=False, shell: Shell | None=None, timing: Timing=DEFAULT_TIMING, snapshots: Snapshots | None=None, select: Selection | None=None) -> ApplyResult
+def apply_plan(plan: Plan, api: Api, *, force: bool, confirm: Confirm, progress: Progress, color: bool=False, shell: Shell | None=None, timing: Timing=DEFAULT_TIMING, snapshots: Snapshots | None=None, select: Selection | None=None, confirm_replan: Callable[[str], bool] | None=None, choose_vmid: Callable[[str, int, int], int] | None=None) -> ApplyResult
 ```
 
 Apply `plan` through `api` (a proxmoxer API), reporting what happens to `progress`.
@@ -90,6 +90,13 @@ Apply `plan` through `api` (a proxmoxer API), reporting what happens to `progres
 node (which still has to be as it was planned: the drift check is the same) with only those changes, and
 that plan is applied; what was left out is in `ApplyResult.not_applied`. A plan that creates a CT cannot
 be applied in parts.
+
+`confirm_replan` (if given) is asked before a plan that was made again (`force`, after the node changed) is
+applied, once that plan is shown; without it nothing is asked (`--force`).
+
+`choose_vmid` (if given) is asked for another ID, with `cluster/nextid`'s answer as the default, when the ID
+of a guest to create is taken (a plan with a fixed ID: before anything is done; one without: when the create
+step finds the ID it was given used meanwhile); without it that is an error.
 
 `shell` is the SSH login to the node, which the raw LXC options need. `snapshots` guards every step
 except the creation of the CT (and the destruction of a disk, which a snapshot would keep alive): a
@@ -109,6 +116,28 @@ With assignments of `select` (`--hcl path=value`) the configuration is the store
 see `planfile.check_plan`).
 
 ## Internal
+
+### class `_IdTaken`
+
+```python
+class _IdTaken(Exception)
+```
+
+The create step failed because the ID it was given is used now (`error` is what to say otherwise).
+
+#### `__init__`
+
+```python
+def __init__(self, error: ApplyError) -> None
+```
+
+### `_run_steps`
+
+```python
+def _run_steps(final: Plan, vmid: int, api: Api, reader: PveReader, kind: GuestType, shell: Shell | None, timing: Timing, snapshots: Snapshots | None, select: Selection | None, replanned: bool, confirm: Confirm, progress: Progress) -> int
+```
+
+Check and run the steps of `final` for the guest `vmid`; how many were run.
 
 ### `_check_selection`
 
@@ -191,6 +220,22 @@ def _with_current_digest(plan: Plan, api_digest: str | None) -> Plan
 ```
 
 Use Proxmox's current config digest for the optimistic lock in the config update.
+
+### `_id_was_taken`
+
+```python
+def _id_was_taken(plan: Plan, vmid: int, reader: PveReader) -> bool
+```
+
+A guest was to be created under an ID that `cluster/nextid` gave, and somebody else's guest has it now.
+
+### `_with_free_vmid`
+
+```python
+def _with_free_vmid(plan: Plan, reader: PveReader, api: Api, kind: GuestType, choose_vmid: Callable[[str, int, int], int], confirm: Confirm, progress: Progress) -> Plan
+```
+
+A plan that creates a guest with a fixed ID that is used now: ask for another ID and plan with that.
 
 ### `_next_vmid`
 
@@ -281,6 +326,63 @@ def _run_guarded(api: Api, step: Step, shell: Shell | None, node: str | None, vm
 
 Run a step after a snapshot of the guest. Not the creation (there is nothing to snapshot yet) and not the
 destruction of a disk (the snapshot would hold on to it).
+
+### class `_ConfigLock`
+
+```python
+class _ConfigLock
+```
+
+Proxmox's config digest as this run knows it: the optimistic lock must survive the snapshots.
+
+A config update carries the digest of the config it was planned against, and Proxmox refuses it if the config
+has changed since. A snapshot changes the config as well, so before each guarded step the digest is read again
+(`_with_fresh_digest`) and that is what the update carries: the lock would be gone. So the digest read
+*before* the snapshot is compared with the one this run expects (the one it saw after its own last step): a
+change by somebody else in between stops the apply. Only the time of the snapshot itself is left open.
+
+#### `__init__`
+
+```python
+def __init__(self, api: Api, node: str | None, vmid: int, kind: str, expected: str) -> None
+```
+
+#### `for_steps`
+
+```python
+@classmethod
+def for_steps(cls, api: Api, steps: list[Step], node: str | None, vmid: int, kind: str) -> _ConfigLock | None
+```
+
+The lock for the digest the steps carry, or None if none does (nothing is locked then).
+
+#### `_read`
+
+```python
+def _read(self) -> str | None
+```
+
+#### `check`
+
+```python
+def check(self, step: Step) -> None
+```
+
+Before a step that carries the digest: the config must be as this run left it.
+
+#### `refresh`
+
+```python
+def refresh(self) -> None
+```
+
+After a step: what the config looks like now is what the next step expects (the step changed it).
+
+### `_read_digest`
+
+```python
+def _read_digest(api: Api, node: str | None, vmid: int, kind: str) -> str | None
+```
 
 ### `_with_fresh_digest`
 

@@ -42,6 +42,12 @@ INTERNET_TIMEOUT = 300  # seconds the CT gets to reach the internet, unless `int
 SCRIPT_TIMEOUT = 1800  # seconds a script may run, unless `bootstrap { timeout }` says otherwise
 _MOUNT_PATH = re.compile(r"'([^']+)'")
 
+# The description of the snapshot before a script (see ``bootstrap_ct``): the trace a failed bootstrap leaves.
+_SCRIPT_SNAPSHOT = re.compile(
+    r"proxmox-cli: before bootstrap (?P<phase>script|boot script) (?P<position>[0-9]+)/(?P<total>[0-9]+)"
+)
+CHROOT, BOOT = "chroot", "boot"
+
 # Asked when the CT cannot reach the internet; the argument is the reason. True: run the scripts anyway.
 ConfirmOffline = Callable[[str], bool]
 
@@ -53,6 +59,40 @@ class InternetCheck:
     check: bool = False
     host: str = INTERNET_HOST
     timeout: float = INTERNET_TIMEOUT  # seconds; 0: look once
+
+
+@dataclass(frozen=True, slots=True)
+class ResumePoint:
+    """Where a failed bootstrap stopped: the script that did not finish (1-based) of its phase, and the snapshots."""
+
+    phase: str  # CHROOT or BOOT
+    position: int
+    total: int
+    snapshots: tuple[str, ...]  # every snapshot of a bootstrap script that is still there: the resume removes them
+
+    def __str__(self) -> str:
+        """``chroot script 2/3`` / ``boot script 1/2``."""
+        return f"{self.phase} script {self.position}/{self.total}"
+
+
+def find_resume_point(snapshots: Snapshots) -> ResumePoint | None:
+    """Where the last bootstrap of the guest failed, from the snapshots it kept; None if it left none.
+
+    Every script is run after a snapshot (``bootstrap script N/M``, ``bootstrap boot script N/M``). One that
+    worked has its snapshot removed (nested: all at the end), so what is left is where it stopped: the newest
+    of them is the script that failed, and it is run again (with the work of the scripts before it kept).
+    This only works for a bootstrap that was run with snapshots; without them nothing says where it stopped.
+    """
+    found = []
+    for entry in snapshots.entries():
+        match = _SCRIPT_SNAPSHOT.fullmatch(str(entry.get("description", "")).strip())
+        if match:
+            phase = CHROOT if match["phase"] == "script" else BOOT
+            found.append((entry["name"], phase, int(match["position"]), int(match["total"])))
+    if not found:
+        return None
+    _, phase, position, total = found[-1]  # ``entries`` is oldest first
+    return ResumePoint(phase, position, total, tuple(name for name, *_ in found))
 
 
 def internet_check(block: Mapping[str, Any], *, check: bool | None = None, host: str | None = None) -> InternetCheck:
@@ -128,8 +168,12 @@ def bootstrap_ct(
     enter_timeout: float = ENTER_TIMEOUT,
     timing: Timing = DEFAULT_TIMING,
     snapshots: Snapshots | None = None,
+    resume: ResumePoint | None = None,
 ) -> None:
     """Run the ``chroot`` then the ``boot`` scripts of ``block``; the CT runs afterwards.
+
+    ``resume`` continues a failed bootstrap: it starts with that script (its number is the one of the whole
+    block) and skips the ones before it; a ``boot`` point skips the ``chroot`` scripts altogether.
 
     ``output`` gets each line the scripts print, while they run (default: ``progress``).
     ``snapshots`` (if given) takes a snapshot before every script, see ``snapshot``.
@@ -155,12 +199,21 @@ def bootstrap_ct(
     def show(line: str) -> None:
         shown(f"  | {terminal_line(line)}")
 
-    if chroot:
+    chroot_from = boot_from = 1
+    if resume is not None:
+        counts = {CHROOT: len(chroot), BOOT: len(boot)}
+        if resume.total != counts[resume.phase] or resume.position > resume.total:
+            raise ApplyError(
+                f"cannot resume: the bootstrap stopped at {resume}, but the block has {counts[resume.phase]} "
+                f"{resume.phase} script(s) now (--bootstrap runs all of them again)"
+            )
+        chroot_from, boot_from = (resume.position, 1) if resume.phase == CHROOT else (len(chroot) + 1, resume.position)
+    if chroot and chroot_from <= len(chroot):
         current = _current(api, guest)
         if current.status == GuestStatus.RUNNING:
             progress(f"{label} is running; stopping it for the bootstrap (chroot) scripts.")
             stop_ct(api, current, force=False, progress=progress, timing=timing)
-        _run_chroot(api, shell, guest, chroot, progress, show, timeout, snapshots)
+        _run_chroot(api, shell, guest, chroot, progress, show, timeout, snapshots, chroot_from)
 
     start_ct(api, guest.node, guest.vmid, progress=progress, timing=timing)
 
@@ -170,6 +223,8 @@ def bootstrap_ct(
             _require_internet(shell, guest, internet, confirm_offline, progress, timing)
         progress(f"Bootstrapping {label} ...")
         for position, script in enumerate(boot, start=1):
+            if position < boot_from:
+                continue
             progress(f"Running boot script {position}/{len(boot)} ...")
             with guarded(snapshots, f"bootstrap boot script {position}/{len(boot)}"):
                 _run(shell, pct_exec_command(guest.vmid), script, f"boot script {position}", timeout, show)
@@ -206,6 +261,7 @@ def _run_chroot(
     show: Output,
     timeout: float,
     snapshots: Snapshots | None,
+    first: int = 1,
 ) -> None:
     private_users = _private_users(api, shell, guest)
     total = len(scripts)
@@ -213,6 +269,8 @@ def _run_chroot(
         root = _mount(shell, guest.vmid)
         try:
             for position, script in enumerate(scripts, start=1):
+                if position < first:
+                    continue
                 progress(f"Running chroot script {position}/{total} in {root} (systemd-nspawn, not booted) ...")
                 command = nspawn_command(root, private_users=private_users)
                 _run(shell, command, script, f"chroot script {position}", timeout, show)
@@ -225,6 +283,8 @@ def _run_chroot(
     root = _mount(shell, guest.vmid)
     _unmount(shell, guest.vmid)
     for position, script in enumerate(scripts, start=1):
+        if position < first:
+            continue
         progress(f"Running chroot script {position}/{total} in {root} (systemd-nspawn, not booted) ...")
         with guarded(snapshots, f"bootstrap script {position}/{total}"):
             mounted = _mount(shell, guest.vmid)

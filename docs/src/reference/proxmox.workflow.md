@@ -25,6 +25,8 @@ What the command line asks of an apply (see `proxmox ct --help`).
 **Fields**
 
 - `replan: bool`
+- `confirm_replan: Callable[[str], bool] | None`
+- `choose_vmid: Callable[[str, int, int], int] | None`
 - `boot: bool`
 - `bootstrap: bool`
 - `bootstrap_internet: bool | None`
@@ -121,6 +123,14 @@ def _boot(node: Connection, node_name: str | None, vmid: int, reporter: Reporter
 
 Boot the guest; a snapshot only if that changes something (one that runs is left alone).
 
+### `_resume_point`
+
+```python
+def _resume_point(guest: Guest, options: ApplyOptions, reporter: Reporter, snapshots: Snapshots) -> ResumePoint | None
+```
+
+Where a failed bootstrap of the existing CT stopped (`--replan`), after the question; None if it did not.
+
 ### `_noun`
 
 ```python
@@ -142,7 +152,7 @@ The parts that were selected have to match now; the rest of the diff file is del
 ### `_apply`
 
 ```python
-def _apply(plan: Plan, node: Connection, force: bool, confirm: Confirm, reporter: Reporter, snapshots: Snapshots | None, select: Selection | None=None) -> ApplyResult
+def _apply(plan: Plan, node: Connection, force: bool, confirm: Confirm, reporter: Reporter, snapshots: Snapshots | None, select: Selection | None=None, confirm_replan: Callable[[str], bool] | None=None, choose_vmid: Callable[[str, int, int], int] | None=None) -> ApplyResult
 ```
 
 ### `_report_remaining`

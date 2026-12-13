@@ -509,8 +509,19 @@ proxmox ct apply <diff file>
 proxmox ct plan <config file> --output - | proxmox ct apply -
 
 # Plan a config file and apply that plan right away, nothing written to disk: the same as the pipe
-# above. All options of `ct apply` work, except --replan and --trust-plan (they belong to a diff file).
+# above. All options of `ct apply` work, except --trust-plan (it belongs to a diff file); --replan only resumes a failed bootstrap here (see below).
 proxmox ct apply <config file> --plan
+
+# If the ID of a new CT is used by the time of the apply (the `vmid` of the file, or the one the node
+# handed out when the plan had none), you are asked for another one:
+#   CT ID 205 is already in use. Use ID: [108]
+# 108 is what the node says is free; Enter takes it, a number is used instead. `--yes` and `--force`
+# take it without asking; without a terminal and without `--yes` it is an error.
+#
+# If the apply leaves something over, the configuration file is planned once more from the path the
+# diff file stored. When that file is not there (the diff file was made elsewhere), nothing is searched
+# for it: the apply says so and asks you to give the path with
+# `proxmox ct apply <path to the configuration file> --plan` (in CI, put the path in the job).
 
 # Apply a plan that is not signed with this machine's plan key (one stored on another machine). Only
 # for diff files you trust.
@@ -518,8 +529,17 @@ proxmox ct apply <diff file> --trust-plan
 
 # Apply even though the node changed: the stored configuration is planned again against the node as it
 # is now and that plan is applied (like `git push -f`). Never creates a CT over an ID that is already
-# in use.
+# in use. The new plan is shown first and you are asked to confirm it (`--yes` answers yes, `--force`
+# does not ask at all).
+#
+# --replan also resumes a bootstrap that failed (CT already exists): it looks for the snapshot that was
+# kept before the script that failed (`bootstrap script N/M`, `bootstrap boot script N/M`), asks (not
+# with `--force`) and runs the scripts from that one on; the ones before it are not run again, and the
+# snapshots of the failed run are removed when the resume worked. This needs the failed run to have used
+# snapshots (the default): with `--snapshots off` nothing says where it stopped, use `--bootstrap`.
+# `--bootstrap` always runs every script.
 proxmox ct apply <diff file> --replan
+proxmox ct apply <config file> --plan --replan   # the CT exists: just resume the failed bootstrap
 
 # Apply only parts of the diff file (existing CTs only; a new CT can only be created fully). Every layer
 # can be picked: a whole block, an option, an item of a block, an option of an item. Several selectors
@@ -727,13 +747,22 @@ as the change succeeded, so the snapshots are never nested:
 snapshot, change 1, remove snapshot, snapshot, change 2, remove snapshot, snapshot, change 3, remove snapshot
 ```
 
-If a change fails, its snapshot is kept and named, with the command that goes back to it. With `--snapshots nested`
+If a change fails, its snapshot is kept and named, with the command that goes back to it. If a change worked
+but its snapshot cannot be removed, that is a warning (with the name), not a failed step: the apply goes on and
+the snapshot stays for you to remove. A snapshot that was being made when the run was interrupted, or whose task
+did not end in time, is named as well, since it may exist. Before the first snapshot of a step that updates the
+configuration, the apply checks that nobody else changed the CT's configuration since it began (Proxmox's own
+configuration digest); if somebody did, it stops without changing anything. With `--snapshots nested`
 (only ever on your explicit request) the snapshots of the changes are kept one on top of the other and all
 removed after the last change succeeded; after a failure all stay:
 
 ```
 snapshot, change 1, snapshot, change 2, snapshot, change 3, remove all snapshots of this run
 ```
+
+A failed look at a Proxmox task (no answer, a server error) is repeated, up to five looks in a row; if the
+looks keep failing, or the task does not end within its time limit, the message says the task may still be
+running on the node (look at the CT before you apply again).
 
 A CT that is mounted for a `chroot` script is locked and cannot be snapshotted, so with snapshots each
 chroot script gets its own mount, inside its snapshot (without them the CT is mounted once for all scripts).

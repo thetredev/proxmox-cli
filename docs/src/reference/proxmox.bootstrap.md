@@ -44,6 +44,43 @@ Whether the CT has to reach `host` before the `boot` scripts run, and for how lo
 - `host: str`
 - `timeout: float`
 
+### class `ResumePoint`
+
+```python
+@dataclass(frozen=True, slots=True)
+class ResumePoint
+```
+
+Where a failed bootstrap stopped: the script that did not finish (1-based) of its phase, and the snapshots.
+
+**Fields**
+
+- `phase: str`
+- `position: int`
+- `total: int`
+- `snapshots: tuple[str, ...]`
+
+#### `__str__`
+
+```python
+def __str__(self) -> str
+```
+
+`chroot script 2/3` / `boot script 1/2`.
+
+### `find_resume_point`
+
+```python
+def find_resume_point(snapshots: Snapshots) -> ResumePoint | None
+```
+
+Where the last bootstrap of the guest failed, from the snapshots it kept; None if it left none.
+
+Every script is run after a snapshot (`bootstrap script N/M`, `bootstrap boot script N/M`). One that
+worked has its snapshot removed (nested: all at the end), so what is left is where it stopped: the newest
+of them is the script that failed, and it is run again (with the work of the scripts before it kept).
+This only works for a bootstrap that was run with snapshots; without them nothing says where it stopped.
+
 ### `internet_check`
 
 ```python
@@ -94,10 +131,13 @@ The directory `pct mount` printed (`mounted CT 100 in '/var/lib/lxc/100/rootfs'`
 ### `bootstrap_ct`
 
 ```python
-def bootstrap_ct(api: Api, shell: Shell | None, guest: Guest, block: Mapping[str, Any], *, progress: Progress, output: Output | None=None, internet: InternetCheck | None=None, confirm_offline: ConfirmOffline | None=None, enter_timeout: float=ENTER_TIMEOUT, timing: Timing=DEFAULT_TIMING, snapshots: Snapshots | None=None) -> None
+def bootstrap_ct(api: Api, shell: Shell | None, guest: Guest, block: Mapping[str, Any], *, progress: Progress, output: Output | None=None, internet: InternetCheck | None=None, confirm_offline: ConfirmOffline | None=None, enter_timeout: float=ENTER_TIMEOUT, timing: Timing=DEFAULT_TIMING, snapshots: Snapshots | None=None, resume: ResumePoint | None=None) -> None
 ```
 
 Run the `chroot` then the `boot` scripts of `block`; the CT runs afterwards.
+
+`resume` continues a failed bootstrap: it starts with that script (its number is the one of the whole
+block) and skips the ones before it; a `boot` point skips the `chroot` scripts altogether.
 
 `output` gets each line the scripts print, while they run (default: `progress`).
 `snapshots` (if given) takes a snapshot before every script, see `snapshot`.
@@ -134,7 +174,7 @@ The ID range of an unprivileged CT (None: privileged, no user namespace).
 ### `_run_chroot`
 
 ```python
-def _run_chroot(api: Api, shell: Shell, guest: Guest, scripts: list[str], progress: Progress, show: Output, timeout: float, snapshots: Snapshots | None) -> None
+def _run_chroot(api: Api, shell: Shell, guest: Guest, scripts: list[str], progress: Progress, show: Output, timeout: float, snapshots: Snapshots | None, first: int=1) -> None
 ```
 
 ### `_mount`

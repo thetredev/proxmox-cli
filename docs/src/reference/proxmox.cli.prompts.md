@@ -47,6 +47,28 @@ def confirmer(assume_yes: bool) -> Confirm
 
 Ask whether an existing CT is the one meant (or answer yes without asking).
 
+### `replan_confirmer`
+
+```python
+def replan_confirmer(assume_yes: bool) -> Callable[[str], bool]
+```
+
+Ask before something that `--replan` brings in (the configuration planned again, a resumed bootstrap).
+
+`--force` does not ask at all (the apply is not given this confirmer then); `--yes` answers yes;
+without a terminal and without either it is an error.
+
+### `vmid_chooser`
+
+```python
+def vmid_chooser(assume_yes: bool) -> Callable[[str, int, int], int]
+```
+
+Ask for another ID when the one a new guest was to get is taken: `(noun, taken, suggested) -> ID`.
+
+`suggested` (what `cluster/nextid` answered) is the default, taken on Enter. `--yes` / `--force`
+take it without asking; without a terminal and without either it is an error.
+
 ### `offline_confirmer`
 
 ```python
