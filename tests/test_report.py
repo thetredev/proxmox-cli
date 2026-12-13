@@ -42,7 +42,43 @@ def test_sensitive_keys(key):
     assert is_sensitive(key)
 
 
-@pytest.mark.parametrize("key", ["hostname", "ssh-public-keys", "digest", "description"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "root_password",
+        "db_password",
+        "passwd",
+        "DB_PASS",
+        "api_key",
+        "API-KEY",
+        "apikey",
+        "private_key",
+        "passphrase",
+        "wg_psk",
+        "key",
+        "credentials",
+    ],
+)
+def test_names_that_say_what_they_hold_are_sensitive(key):
+    assert is_sensitive(key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "hostname",
+        "ssh-public-keys",
+        "ssh_public_key",
+        "digest",
+        "description",
+        "keyctl",
+        "unprivileged",
+        "pre_enrolled_keys",
+        "password_env",
+        "password_file",
+        "bypass",
+    ],
+)
 def test_ordinary_keys(key):
     assert not is_sensitive(key)
 
@@ -58,6 +94,19 @@ def test_hide_secrets_at_any_depth():
     value = {"password": "x", "a": [{"token": "t", "b": 1}], "c": "d"}
     assert hide_secrets(value) == {"password": HIDDEN, "a": [{"token": HIDDEN, "b": 1}], "c": "d"}
     assert value["password"] == "x"  # not changed in place
+
+
+def test_every_bootstrap_variable_is_hidden_whatever_its_name():
+    config = {
+        "bootstrap": [{"variables": {"GREETING": "hi", "PORT": 22}, "chroot": ["echo x"]}],
+        "variables": {"A": "b"},
+    }
+    assert hide_secrets(config) == {
+        "bootstrap": [{"variables": {"GREETING": HIDDEN, "PORT": HIDDEN}, "chroot": ["echo x"]}],
+        "variables": {"A": "b"},  # only the variables of bootstrap
+    }
+    assert redact(config)["bootstrap"][0]["variables"] == {"GREETING": HIDDEN, "PORT": HIDDEN}
+    assert hide_secrets({"bootstrap": {"variables": "not a map"}}) == {"bootstrap": {"variables": HIDDEN}}
 
 
 def test_redact_hides_secrets_and_shortens_noise():

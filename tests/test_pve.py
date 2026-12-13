@@ -2,7 +2,8 @@ import pytest
 from proxmoxer import ResourceException
 
 from fake_pve import FakeApi
-from proxmox.config import PveConfig
+from proxmox import pve
+from proxmox.config import ConfigError, PveConfig
 from proxmox.pve import LoggedApi, create_client, get_version
 
 
@@ -95,3 +96,30 @@ def test_tests_cannot_create_a_real_api_client():
 
     with pytest.raises(AssertionError, match="real Proxmox API client"):
         create_client(config)
+
+
+def test_a_pin_that_does_not_take_effect_is_an_error_and_not_a_silent_loss(fake_proxmox_api, monkeypatch):
+    class Sessionless(fake_proxmox_api):
+        def __init__(self, host, **kwargs):
+            super().__init__(host, **kwargs)
+            self._store = {}  # a proxmoxer that keeps its session somewhere else
+
+    monkeypatch.setattr(pve, "ProxmoxAPI", Sessionless)
+    config = PveConfig(host="h", user="u", token_name="t", token_value="v", ssl_fingerprint="ab" * 32)
+
+    with pytest.raises(ConfigError, match=r"cannot pin the certificate .*not supported"):
+        pve.create_client(config)
+
+
+def test_a_session_that_ignores_the_pin_is_an_error(fake_proxmox_api, monkeypatch):
+    class Ignoring(fake_proxmox_api):
+        def __init__(self, host, **kwargs):
+            super().__init__(host, **kwargs)
+            session = self._store["session"]
+            session.mount = lambda *_: None  # the adapter is never installed
+
+    monkeypatch.setattr(pve, "ProxmoxAPI", Ignoring)
+    config = PveConfig(host="h", user="u", token_name="t", token_value="v", ssl_fingerprint="ab" * 32)
+
+    with pytest.raises(ConfigError, match="the pin did not take effect"):
+        pve.create_client(config)

@@ -35,9 +35,17 @@ VERBOSE = 2
 DEBUG = 3
 
 HIDDEN = "(sensitive)"
-# Canonical (HCL) and API names of options whose values are secrets. Any key that contains
-# "token" or "secret" is treated the same way, so a future option is covered by its name.
+# Canonical (HCL) and API names of options whose values are secrets. A key is also sensitive when
+# it contains one of SECRET_PARTS, or when it has one of SECRET_WORDS as a whole word (``api_key``,
+# ``private-key``, not ``keyctl`` or ``ssh-public-keys``), so a future option is covered by its name.
 SENSITIVE_KEYS = frozenset({"password"})
+SECRET_PARTS = ("password", "passwd", "passphrase", "token", "secret", "credential", "private", "apikey")
+SECRET_WORDS = frozenset({"pass", "pwd", "psk", "key"})
+# Names of where a secret is read from, not secrets themselves: they stay visible.
+NOT_SECRETS = frozenset({"password_env", "password_file"})
+# The values of this map are the author's own, and are secrets as often as not (`db_pass`, `api_key`, ...).
+ALL_SECRET_MAPS = (("bootstrap", "variables"),)
+_WORDS = re.compile(r"[^a-z0-9]+")
 # Not secret, but long and of no help in a log line.
 _NOISY_KEYS = frozenset({"ssh-public-keys", "ssh_public_keys", "digest"})
 _PATH_SEGMENT = re.compile(r"[.\[\]]")
@@ -61,7 +69,12 @@ def terminal_line(line: str) -> str:
 def is_sensitive(key: str) -> bool:
     """Whether an option or parameter named ``key`` holds a secret."""
     lowered = key.lower()
-    return lowered in SENSITIVE_KEYS or "token" in lowered or "secret" in lowered
+    if lowered in NOT_SECRETS:
+        return False
+    if lowered in SENSITIVE_KEYS or any(part in lowered for part in SECRET_PARTS):
+        return True
+    words = {word for word in _WORDS.split(lowered) if word}
+    return bool(words & SECRET_WORDS) and "public" not in words
 
 
 def path_is_sensitive(path: str) -> bool:
@@ -69,24 +82,51 @@ def path_is_sensitive(path: str) -> bool:
     return any(is_sensitive(segment) for segment in _PATH_SEGMENT.split(path) if segment)
 
 
-def hide_secrets(value: Any) -> Any:
-    """``value`` with the values of sensitive keys replaced by ``(sensitive)``, at any depth."""
+def _secret_map(parent: str | None, key: str) -> bool:
+    return (parent, key) in ALL_SECRET_MAPS
+
+
+def hide_secrets(value: Any, _parent: str | None = None) -> Any:
+    """``value`` with the values of sensitive keys replaced by ``(sensitive)``, at any depth.
+
+    Every value of ``bootstrap.variables`` is hidden whatever its name (see ``ALL_SECRET_MAPS``).
+    """
     if isinstance(value, dict):
-        return {key: HIDDEN if is_sensitive(str(key)) else hide_secrets(item) for key, item in value.items()}
+        return {
+            key: HIDDEN
+            if is_sensitive(str(key))
+            else _all_hidden(item)
+            if _secret_map(_parent, str(key))
+            else hide_secrets(item, str(key))
+            for key, item in value.items()
+        }
     if isinstance(value, list):
-        return [hide_secrets(item) for item in value]
+        return [hide_secrets(item, _parent) for item in value]
     return value
 
 
-def redact(params: Any) -> Any:
+def _all_hidden(value: Any) -> Any:
+    """A map of the author's own variables with every value hidden (its names stay: they are not secret)."""
+    if isinstance(value, dict):
+        return dict.fromkeys(value, HIDDEN)
+    return HIDDEN
+
+
+def redact(params: Any, _parent: str | None = None) -> Any:
     """Parameters for a log line or an error message: secrets hidden, noisy values shortened."""
     if isinstance(params, dict):
         return {
-            key: HIDDEN if is_sensitive(str(key)) else "(...)" if key in _NOISY_KEYS else redact(item)
+            key: HIDDEN
+            if is_sensitive(str(key))
+            else _all_hidden(item)
+            if _secret_map(_parent, str(key))
+            else "(...)"
+            if key in _NOISY_KEYS
+            else redact(item, str(key))
             for key, item in params.items()
         }
     if isinstance(params, list):
-        return [redact(item) for item in params]
+        return [redact(item, _parent) for item in params]
     return params
 
 

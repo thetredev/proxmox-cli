@@ -160,30 +160,47 @@ def _collect(
     return streams["stdout"].text(), streams["stderr"].text(), channel.recv_exit_status()
 
 
+MAX_KEPT_OUTPUT = 1024 * 1024  # bytes of a stream that ``_Stream`` keeps (the end of it); the rest has been passed on
+
+
 class _Stream:
-    """The output of one stream, collected; complete lines go to ``on_output`` as they arrive."""
+    """The output of one stream, collected; complete lines go to ``on_output`` as they arrive.
+
+    Only the last ``MAX_KEPT_OUTPUT`` bytes are kept: a script that prints without end must not use up the memory
+    of this process. Every caller reads the end of the output (its last line, an error text); ``on_output`` gets
+    everything, a line that is longer than the limit in pieces.
+    """
 
     def __init__(self, on_output: Output | None) -> None:
         self._data = bytearray()
         self._on_output = on_output
         self._sent = 0  # bytes already passed on as lines
+        self._truncated = False
 
     def feed(self, data: bytes) -> None:
         self._data += data
-        if self._on_output is None:
-            return
-        end = self._data.rfind(b"\n") + 1
-        if end > self._sent:
-            # split at newlines only: a "\r" (a progress bar) stays part of its line
-            for line in self._data[self._sent : end - 1].decode("utf-8", "replace").split("\n"):
-                self._on_output(line)
-            self._sent = end
+        if self._on_output is not None:
+            end = self._data.rfind(b"\n", self._sent) + 1
+            if end > self._sent:
+                # split at newlines only: a "\r" (a progress bar) stays part of its line
+                for line in self._data[self._sent : end - 1].decode("utf-8", "replace").split("\n"):
+                    self._on_output(line)
+                self._sent = end
+            if len(self._data) - self._sent > MAX_KEPT_OUTPUT:  # no end of line in sight: pass it on in pieces
+                self._on_output(self._data[self._sent :].decode("utf-8", "replace"))
+                self._sent = len(self._data)
+        excess = len(self._data) - MAX_KEPT_OUTPUT
+        if excess > 0:  # what is dropped has been passed on (or nobody wants lines): ``_sent`` never exceeds it
+            del self._data[:excess]
+            self._sent = max(0, self._sent - excess)
+            self._truncated = True
 
     def text(self) -> str:
         if self._on_output is not None and self._sent < len(self._data):
             self._on_output(self._data[self._sent :].decode("utf-8", "replace"))
             self._sent = len(self._data)
-        return self._data.decode("utf-8", "replace")
+        text = self._data.decode("utf-8", "replace")
+        return f"[... earlier output left out ...]\n{text}" if self._truncated else text
 
 
 def _short(command: list[str]) -> str:

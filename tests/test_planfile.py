@@ -299,27 +299,84 @@ def test_a_key_that_cannot_be_read_or_made(tmp_path):
 
 
 def test_a_key_that_cannot_be_made(tmp_path, monkeypatch):
-    def refuse(*args):
+    def refuse(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(planfile.os, "open", refuse)
+    monkeypatch.setattr(planfile.os, "link", refuse)
     with pytest.raises(PlanFileError, match=r"cannot create the plan key .*Permission denied"):
         load_or_create_key(tmp_path / "plan.key")
 
 
 def test_a_key_made_by_another_process_meanwhile_is_used(tmp_path, monkeypatch):
     path = tmp_path / "plan.key"
-    real_open = os.open
+    real_link = os.link
 
-    def racing_open(name, flags, mode=0o777):
+    def racing_link(source, destination, **kwargs):
         if not path.exists():
             path.write_bytes(KEY)
             path.chmod(0o600)
-        return real_open(name, flags, mode)
+        return real_link(source, destination, **kwargs)  # FileExistsError: someone was faster
 
-    monkeypatch.setattr(planfile.os, "open", racing_open)
+    monkeypatch.setattr(planfile.os, "link", racing_link)
 
     assert load_or_create_key(path) == KEY
+    assert [entry.name for entry in tmp_path.iterdir()] == ["plan.key"]  # no temporary file is left
+
+
+def test_a_new_key_is_never_seen_half_written(tmp_path, monkeypatch):
+    path = tmp_path / "plan.key"
+    seen = []
+    real_link = os.link
+
+    def looking(source, destination, **kwargs):
+        seen.append(path.exists())  # nothing is at the final path while the key is still being written
+        return real_link(source, destination, **kwargs)
+
+    monkeypatch.setattr(planfile.os, "link", looking)
+
+    key = load_or_create_key(path)
+
+    assert seen == [False]
+    assert path.read_bytes() == key
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_dangling_link_in_place_of_the_key_is_an_error_not_an_endless_loop(tmp_path):
+    path = tmp_path / "plan.key"
+    path.symlink_to(tmp_path / "nowhere")
+
+    with pytest.raises(PlanFileError, match=r"cannot create the plan key .*exists but cannot be used"):
+        load_or_create_key(path)
+    assert not (tmp_path / "nowhere").exists()  # nothing was written through the link
+
+
+def test_a_key_made_somewhere_unwritable_is_an_error(tmp_path):
+    read_only = tmp_path / "read-only"
+    read_only.mkdir(mode=0o500)
+
+    try:
+        with pytest.raises(PlanFileError, match="cannot create the plan key"):
+            load_or_create_key(read_only / "plan.key")
+    finally:
+        read_only.chmod(0o700)
+
+
+def test_a_key_of_another_user_is_not_trusted(tmp_path, monkeypatch):
+    path = tmp_path / "plan.key"
+    load_or_create_key(path)
+    monkeypatch.setattr(planfile.os, "geteuid", lambda: os.stat(path).st_uid + 1)
+
+    with pytest.raises(PlanFileError, match="belongs to another user"):
+        load_key(path)
+
+
+def test_the_version_in_the_unsigned_header_must_be_the_one_in_the_payload():
+    plan = sample_plans()[0]
+    data = bytearray(dumps(replace(plan, version=PLAN_VERSION + 1), KEY))
+    struct.pack_into(">H", data, len(planfile.MAGIC), PLAN_VERSION)  # the header says what this tool accepts
+
+    with pytest.raises(PlanFileError, match=f"version {PLAN_VERSION} in the header, {PLAN_VERSION + 1} inside"):
+        loads(bytes(data), KEY)
 
 
 # --- files -----------------------------------------------------------------------------

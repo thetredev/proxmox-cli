@@ -2261,6 +2261,11 @@ def test_password_env_and_password_file_are_valid():
     assert_valid(lambda c: (c.pop("password", None), c.update(password_file="~/pw")))
 
 
+@pytest.mark.parametrize("name", ["PROXMOX_TOKEN_VALUE", "proxmox_token_name", "OTHER_TOKEN_VALUE"])
+def test_password_env_may_not_name_the_api_token(name):
+    assert_invalid(lambda c: (c.pop("password", None), c.update(password_env=name)), "must not name the PVE API token")
+
+
 @pytest.mark.parametrize("name", ["1ABC", "A-B", "", "A B", 5])
 def test_password_env_must_name_a_variable(name):
     assert_invalid(lambda c: (c.pop("password", None), c.update(password_env=name)), "password_env must")

@@ -9,6 +9,10 @@ The SSH login to the node and running one command in its own channel (see `proxm
 A separate module so that paramiko is only imported when a command actually runs on the node:
 `proxmox.ssh` imports this module lazily.
 
+## Constants
+
+- `MAX_KEPT_OUTPUT`
+
 ## Public
 
 ### class `PublicKeySession`
@@ -127,6 +131,10 @@ class _Stream
 ```
 
 The output of one stream, collected; complete lines go to `on_output` as they arrive.
+
+Only the last `MAX_KEPT_OUTPUT` bytes are kept: a script that prints without end must not use up the memory
+of this process. Every caller reads the end of the output (its last line, an error text); `on_output` gets
+everything, a line that is longer than the limit in pieces.
 
 #### `__init__`
 

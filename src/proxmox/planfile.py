@@ -19,6 +19,7 @@ The file can contain secrets (a root password in the steps), so it is created re
 owner only.
 """
 
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -61,12 +62,15 @@ def load_key(path: Path | None = None) -> bytes | None:
     """This machine's plan key, or None if there is none yet."""
     path = path or plan_key_path()
     try:
-        mode = path.stat().st_mode
+        status = path.stat()
+        mode, owner = status.st_mode, status.st_uid
         key = path.read_bytes()
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise PlanFileError(f"cannot read the plan key {path}: {exc.strerror or exc}") from exc
+    if owner != os.geteuid():
+        raise PlanFileError(f"the plan key {path} belongs to another user; a key is only trusted if it is yours")
     if mode & 0o077:
         raise PlanFileError(f"the plan key {path} can be read by other users; chmod 600 {path}")
     if len(key) != KEY_SIZE:
@@ -77,22 +81,42 @@ def load_key(path: Path | None = None) -> bytes | None:
 
 
 def load_or_create_key(path: Path | None = None) -> bytes:
-    """This machine's plan key; made (32 random bytes, mode 0600) if there is none yet."""
+    """This machine's plan key; made (32 random bytes, mode 0600) if there is none yet.
+
+    The key is written to a temporary file first and linked into place, so another process sees no key or
+    the whole key, never half of it. A symbolic link at ``path`` that leads nowhere is an error, not a place to
+    write to.
+    """
     path = path or plan_key_path()
-    key = load_key(path)
-    if key is not None:
-        return key
-    key = secrets.token_bytes(KEY_SIZE)
+    for _ in range(2):  # the second round: another process made the key just now
+        key = load_key(path)
+        if key is not None:
+            return key
+        key = secrets.token_bytes(KEY_SIZE)
+        if _made_key_file(path, key):
+            return key
+    raise PlanFileError(f"cannot create the plan key {path}: it exists but cannot be used (a link that leads nowhere?)")
+
+
+def _made_key_file(path: Path, key: bytes) -> bool:
+    """Put ``key`` at ``path`` if nothing is there (``os.link`` never replaces); False if something is."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(key)
-    except FileExistsError:  # made by another process just now
-        return load_or_create_key(path)
+        fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     except OSError as exc:
         raise PlanFileError(f"cannot create the plan key {path}: {exc.strerror or exc}") from exc
-    return key
+    try:
+        with os.fdopen(fd, "wb") as handle:  # mkstemp: mode 0600
+            handle.write(key)
+        os.link(temporary, path)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        raise PlanFileError(f"cannot create the plan key {path}: {exc.strerror or exc}") from exc
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+    return True
 
 
 def _signature(key: bytes, payload: bytes | memoryview) -> bytes:
@@ -137,6 +161,8 @@ def loads(data: bytes, key: bytes | None, *, trust: bool = False, kind: str = KI
     if plan.kind != kind:
         wanted = GuestKind(kind).noun
         raise PlanFileError(f"the diff file is about a {GuestKind(plan.kind).noun}, not a {wanted}")
+    if plan.version != version:  # the header is not signed: the payload's own version must agree with it
+        raise PlanFileError(f"the diff file is damaged (version {version} in the header, {plan.version} inside)")
     check_plan(plan)
     return plan
 

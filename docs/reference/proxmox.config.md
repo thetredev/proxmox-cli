@@ -26,9 +26,20 @@ the token of the environment to a host of its own choosing.
 - `ENV_SSH_PUBKEY`
 - `ENV_SSH_USER`
 - `ENV_SSH_PORT`
+- `TLS_ENV_VARS`
 - `REQUIRED_ENV_VARS`
 
 ## Public
+
+### `is_api_token_variable`
+
+```python
+def is_api_token_variable(name: str) -> bool
+```
+
+Whether an environment variable is named like the PVE API token (`PROXMOX_TOKEN_VALUE`, `X_TOKEN_VALUE`).
+
+A configuration may not read these as a CT's password (`password_env`).
 
 ### class `ConfigError`
 
@@ -221,10 +232,10 @@ The SSH login settings, or None if no SSH key is configured.
 ### `_require_same_origin`
 
 ```python
-def _require_same_origin(env: Environment, first: str, second: str) -> None
+def _require_same_origin(env: Environment, first: str, second: str, *, what: str='') -> None
 ```
 
-The host and the token of one login must come from the same place.
+The host and the token of one login (and the settings of the certificate check) come from one place.
 
 ### `_fingerprint`
 

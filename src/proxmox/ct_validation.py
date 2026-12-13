@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from proxmox import schema
-from proxmox.config import ConfigError
+from proxmox.config import ConfigError, is_api_token_variable
 from proxmox.ct_raw import is_device_entry
 from proxmox.firewall import validate_firewall
 from proxmox.scalars import OPERATOR, PLAIN, apply_operator
@@ -245,7 +245,9 @@ def _validate_creation_options(data: Mapping[str, Any]) -> None:
         if len(password) < _MIN_PASSWORD_LENGTH:
             raise ConfigError(f"config: password must be at least {_MIN_PASSWORD_LENGTH} characters long")
     if "password_env" in data:
-        check_pattern("config", "password_env", data["password_env"], ENV_NAME, "an environment variable name")
+        name = check_pattern("config", "password_env", data["password_env"], ENV_NAME, "an environment variable name")
+        if is_api_token_variable(name):
+            raise ConfigError(f"config: password_env must not name the PVE API token variable {name}")
     if "password_file" in data:
         path = check_str("config", "password_file", data["password_file"])
         if not (path.startswith("/") or path.startswith("~/")) or "\n" in path:

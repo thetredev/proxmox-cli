@@ -137,6 +137,27 @@ The plan to apply: the stored one if the node is unchanged, else (with force) a 
 With `select` it is always a new plan, of the selected parts: made from the stored desired state against
 the node, which is the stored plan itself as long as the node is unchanged.
 
+### `_comparable`
+
+```python
+def _comparable(steps: list[Step]) -> list[tuple[str, str, dict[str, Any], str]]
+```
+
+The steps without Proxmox's digest (it is refreshed when the plan is applied).
+
+### `_require_steps_of_desired`
+
+```python
+def _require_steps_of_desired(plan: Plan, reader: PveReader, confirm: Confirm) -> None
+```
+
+The stored steps must be the ones the stored configuration gives against the node as it is now.
+
+`planfile.check_plan` ties `desired` to the configuration, but nothing ties the steps (the calls that are
+made) to `desired`, and `_validate_steps` only checks what a step may look like, not what it is set to. So a
+forged diff file (`--trust-plan`) could show one thing and apply another. The node is unchanged here (the
+drift check passed), so planning `desired` again gives exactly the steps that are allowed.
+
 ### `_selected_plan`
 
 ```python
@@ -209,6 +230,14 @@ All of them are read before the first step runs: a missing one stops the apply a
 ```python
 def _secret(key: str, reference: dict[str, str]) -> str
 ```
+
+### `_check_secret_file`
+
+```python
+def _check_secret_file(key: str, path: Path) -> None
+```
+
+A password file may not be the plan key or the `.env` file; one outside the home directory is warned about.
 
 ### `_validate_destroy_step`
 

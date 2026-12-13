@@ -30,6 +30,10 @@ never reach the output: `redact` hides them in parameters and values.
 - `DEBUG`
 - `HIDDEN`
 - `SENSITIVE_KEYS`
+- `SECRET_PARTS`
+- `SECRET_WORDS`
+- `NOT_SECRETS`
+- `ALL_SECRET_MAPS`
 
 ## Public
 
@@ -70,15 +74,17 @@ Whether a change path (`password`, `a[b].password`) names a secret.
 ### `hide_secrets`
 
 ```python
-def hide_secrets(value: Any) -> Any
+def hide_secrets(value: Any, _parent: str | None=None) -> Any
 ```
 
 `value` with the values of sensitive keys replaced by `(sensitive)`, at any depth.
 
+Every value of `bootstrap.variables` is hidden whatever its name (see `ALL_SECRET_MAPS`).
+
 ### `redact`
 
 ```python
-def redact(params: Any) -> Any
+def redact(params: Any, _parent: str | None=None) -> Any
 ```
 
 Parameters for a log line or an error message: secrets hidden, noisy values shortened.
@@ -173,6 +179,20 @@ done to the node). Calling it again replaces the earlier setup (`main` can run s
 in a process).
 
 ## Internal
+
+### `_secret_map`
+
+```python
+def _secret_map(parent: str | None, key: str) -> bool
+```
+
+### `_all_hidden`
+
+```python
+def _all_hidden(value: Any) -> Any
+```
+
+A map of the author's own variables with every value hidden (its names stay: they are not secret).
 
 ### class `_Formatter`
 

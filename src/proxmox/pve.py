@@ -14,7 +14,7 @@ from typing import Any, Protocol
 lazy from proxmoxer import ProxmoxAPI
 lazy from requests.adapters import DEFAULT_POOLSIZE, HTTPAdapter
 
-from proxmox.config import PveConfig
+from proxmox.config import ConfigError, PveConfig
 from proxmox.report import redact
 
 log = logging.getLogger(__name__)
@@ -122,7 +122,19 @@ def _pin_fingerprint(api: Any, fingerprint: str) -> None:
     """Also check the certificate of every connection against the fingerprint (urllib3's ``assert_fingerprint``)."""
     adapter = HTTPAdapter()
     adapter.init_poolmanager(DEFAULT_POOLSIZE, DEFAULT_POOLSIZE, assert_fingerprint=fingerprint)
-    api._store["session"].mount("https://", adapter)  # proxmoxer keeps its requests session in its store
+    # proxmoxer keeps its requests session in its (private) store. If a new version keeps it elsewhere, the pin
+    # would silently be lost, so the result is looked at: no pin, no connection.
+    try:
+        session = api._store["session"]
+        session.mount("https://", adapter)
+        pinned = session.get_adapter("https://pinned.invalid").poolmanager.connection_pool_kw.get("assert_fingerprint")
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise ConfigError(
+            "cannot pin the certificate (PROXMOX_SSL_FINGERPRINT): "
+            f"this version of proxmoxer is not supported ({exc!r})"
+        ) from exc
+    if pinned != fingerprint:
+        raise ConfigError("cannot pin the certificate (PROXMOX_SSL_FINGERPRINT): the pin did not take effect")
 
 
 def get_version(client: Any) -> str:

@@ -32,10 +32,20 @@ ENV_SSH_PUBKEY = "PROXMOX_SSH_PUBKEY"
 ENV_SSH_USER = "PROXMOX_SSH_USER"
 ENV_SSH_PORT = "PROXMOX_SSH_PORT"
 
+TLS_ENV_VARS = (ENV_VERIFY_SSL, ENV_CA_BUNDLE, ENV_SSL_FINGERPRINT)  # how the node's certificate is checked
 REQUIRED_ENV_VARS = (ENV_HOST, ENV_USER, ENV_TOKEN_NAME, ENV_TOKEN_VALUE)
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def is_api_token_variable(name: str) -> bool:
+    """Whether an environment variable is named like the PVE API token (``PROXMOX_TOKEN_VALUE``, ``X_TOKEN_VALUE``).
+
+    A configuration may not read these as a CT's password (``password_env``).
+    """
+    upper = name.upper()
+    return upper.startswith("PROXMOX_TOKEN") or upper.endswith("_TOKEN_VALUE")
 
 
 class ConfigError(Exception):
@@ -119,6 +129,11 @@ class PveConfig:
         if missing:
             raise ConfigError(f"missing required environment variables: {', '.join(missing)}")
         _require_same_origin(env, ENV_HOST, ENV_TOKEN_VALUE)
+        for name in TLS_ENV_VARS:  # a file must not turn off, or redirect, the check of the token's host
+            if env.get(name):
+                _require_same_origin(
+                    env, ENV_TOKEN_VALUE, name, what="how the certificate of the token's host is checked"
+                )
         if env_file is not None and env_file.is_file():
             warn_if_readable_by_others(env_file)
 
@@ -148,14 +163,16 @@ class PveConfig:
         )
 
 
-def _require_same_origin(env: Environment, first: str, second: str) -> None:
-    """The host and the token of one login must come from the same place."""
+def _require_same_origin(env: Environment, first: str, second: str, *, what: str = "") -> None:
+    """The host and the token of one login (and the settings of the certificate check) come from one place."""
     here, there = env.origins.get(first), env.origins.get(second)
     if here != there:
-        raise ConfigError(
-            f"{first} comes from {here} but {second} from {there}; set both in the same place "
-            f"(a .env file must not send a token from elsewhere to a host of its own)"
+        reason = (
+            f"a .env file must not change {what}"
+            if what
+            else "a .env file must not send a token from elsewhere to a host of its own"
         )
+        raise ConfigError(f"{first} comes from {here} but {second} from {there}; set both in the same place ({reason})")
 
 
 def warn_if_readable_by_others(path: Path) -> None:

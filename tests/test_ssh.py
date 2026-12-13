@@ -755,3 +755,55 @@ def test_the_shell_for_the_lab_accepts_unknown_host_keys(fake_paramiko, ssh_conf
     strict = ssh.create_shell(ssh_config)
     assert strict is not None and strict._connect is None  # the default login is the strict one
     assert ssh.create_shell(None, accept_unknown_host_keys=True) is None
+
+
+# --- a stream keeps the end of the output, not all of it ---------------------------------------
+
+
+def test_a_stream_keeps_everything_that_is_small():
+    lines: list[str] = []
+    stream = ssh_session._Stream(lines.append)
+
+    stream.feed(b"one\ntwo\npart")
+    stream.feed(b"ial")
+
+    assert lines == ["one", "two"]
+    assert stream.text() == "one\ntwo\npartial"
+    assert lines[-1] == "partial"
+
+
+def test_a_stream_keeps_only_the_end_of_a_long_output_and_passes_every_line_on(monkeypatch):
+    monkeypatch.setattr(ssh_session, "MAX_KEPT_OUTPUT", 100)
+    lines: list[str] = []
+    stream = ssh_session._Stream(lines.append)
+
+    for number in range(1000):
+        stream.feed(f"line {number:04d}\n".encode())
+
+    assert lines == [f"line {number:04d}" for number in range(1000)]  # nothing is lost for the progress output
+    text = stream.text()
+    assert text.startswith("[... earlier output left out ...]\n")
+    assert text.endswith("line 0999\n")
+    assert len(text) < 200
+
+
+def test_a_stream_without_a_listener_keeps_the_end_too(monkeypatch):
+    monkeypatch.setattr(ssh_session, "MAX_KEPT_OUTPUT", 10)
+    stream = ssh_session._Stream(None)
+
+    stream.feed(b"0123456789abcdef")
+
+    assert stream.text().endswith("6789abcdef")
+    assert "left out" in stream.text()
+
+
+def test_an_endless_line_is_passed_on_in_pieces_and_does_not_grow_the_buffer(monkeypatch):
+    monkeypatch.setattr(ssh_session, "MAX_KEPT_OUTPUT", 50)
+    pieces: list[str] = []
+    stream = ssh_session._Stream(pieces.append)
+
+    for _ in range(20):
+        stream.feed(b"x" * 30)  # never a newline
+
+    assert sum(len(piece) for piece in pieces) >= 450
+    assert len(stream._data) <= 50

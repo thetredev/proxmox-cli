@@ -65,6 +65,10 @@ def load_or_create_key(path: Path | None=None) -> bytes
 
 This machine's plan key; made (32 random bytes, mode 0600) if there is none yet.
 
+The key is written to a temporary file first and linked into place, so another process sees no key or
+the whole key, never half of it. A symbolic link at `path` that leads nowhere is an error, not a place to
+write to.
+
 ### `dumps`
 
 ```python
@@ -120,6 +124,14 @@ def read_plan_stream(stream: BinaryIO, key: bytes | None, *, trust: bool=False, 
 A plan from a stream (standard input); more than `MAX_PLAN_SIZE` bytes is refused.
 
 ## Internal
+
+### `_made_key_file`
+
+```python
+def _made_key_file(path: Path, key: bytes) -> bool
+```
+
+Put `key` at `path` if nothing is there (`os.link` never replaces); False if something is.
 
 ### `_signature`
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from proxmox.config import load_environment
+from proxmox.config import DEFAULT_ENV_FILE, is_api_token_variable, load_environment
 from proxmox.ct_raw import (
     DEVICES_KEY,
     DISK_KEY,
@@ -45,6 +45,7 @@ from proxmox.plan_model import (
     state_digest,
 )
 from proxmox.plan_render import render_plan, shown
+from proxmox.planfile import plan_key_path
 from proxmox.pve import Api
 from proxmox.report import Progress, redact
 from proxmox.selection import Selection
@@ -152,6 +153,8 @@ def apply_plan(
     vmid = final.vmid if final.vmid is not None else _next_vmid(api, kind.noun)
     steps = [_substitute(step, vmid) for step in final.steps]
     _validate_steps(steps, final.node, vmid, kind)
+    if select is None and not replanned:  # the steps are the stored ones: they must be what ``desired`` gives
+        _require_steps_of_desired(final, reader, confirm)
     steps = _resolve_secrets(steps)
 
     if snapshots is not None:
@@ -235,6 +238,35 @@ def _verified_plan(
         failed = "; ".join(check.detail for check in fresh.failed_checks)
         raise ApplyError(f"the configuration cannot be applied to the node as it is now: {failed}")
     return fresh, True
+
+
+def _comparable(steps: list[Step]) -> list[tuple[str, str, dict[str, Any], str]]:
+    """The steps without Proxmox's digest (it is refreshed when the plan is applied)."""
+    return [
+        (
+            step.method,
+            step.path,
+            {key: value for key, value in step.params.items() if key != "digest"},
+            step.description,
+        )
+        for step in steps
+    ]
+
+
+def _require_steps_of_desired(plan: Plan, reader: PveReader, confirm: Confirm) -> None:
+    """The stored steps must be the ones the stored configuration gives against the node as it is now.
+
+    ``planfile.check_plan`` ties ``desired`` to the configuration, but nothing ties the steps (the calls that are
+    made) to ``desired``, and ``_validate_steps`` only checks what a step may look like, not what it is set to. So a
+    forged diff file (``--trust-plan``) could show one thing and apply another. The node is unchanged here (the
+    drift check passed), so planning ``desired`` again gives exactly the steps that are allowed.
+    """
+    fresh = replan(plan, reader, confirm=confirm)
+    if _comparable(fresh.steps) != _comparable(plan.steps):
+        raise ApplyError(
+            "the steps of the diff file are not what its configuration gives; nothing was applied "
+            "(was the diff file changed? make the plan again)"
+        )
 
 
 def _selected_plan(plan: Plan, reader: PveReader, confirm: Confirm, select: Selection) -> Plan:
@@ -397,6 +429,8 @@ def _resolve_secrets(steps: list[Step]) -> list[Step]:
 def _secret(key: str, reference: dict[str, str]) -> str:
     ((kind, where),) = reference.items()
     if kind == SECRET_FROM_ENV:
+        if is_api_token_variable(where):  # also for a diff file: its configuration is not trusted
+            raise ApplyError(f"{key}: {where} is the PVE API token, not a password; nothing was applied")
         value = load_environment().get(where)
         if not value:
             raise ApplyError(
@@ -404,6 +438,7 @@ def _secret(key: str, reference: dict[str, str]) -> str:
             )
         return value
     path = Path(where).expanduser()
+    _check_secret_file(key, path)
     try:
         value = path.read_text(encoding="utf-8").removesuffix("\n")
     except (OSError, UnicodeDecodeError) as exc:
@@ -411,6 +446,26 @@ def _secret(key: str, reference: dict[str, str]) -> str:
     if not value:
         raise ApplyError(f"{key}: {path} (password_file) is empty; nothing was applied")
     return value
+
+
+def _check_secret_file(key: str, path: Path) -> None:
+    """A password file may not be the plan key or the ``.env`` file; one outside the home directory is warned about."""
+    try:
+        resolved = path.resolve()
+        own = {plan_key_path().resolve(), DEFAULT_ENV_FILE.resolve()}
+        outside = not resolved.is_relative_to(Path.home().resolve())
+    except (OSError, RuntimeError) as exc:
+        raise ApplyError(f"{key}: cannot read {path} (password_file): {exc}; nothing was applied") from exc
+    if resolved in own:
+        raise ApplyError(
+            f"{key}: {path} (password_file) holds this tool's own secrets, not a password; nothing was applied"
+        )
+    if outside:
+        log.warning(
+            "%s: password_file %s is outside your home directory; it is sent to the node as the root password",
+            key,
+            path,
+        )
 
 
 def _validate_destroy_step(step: Step, path: str, vmid: int) -> None:

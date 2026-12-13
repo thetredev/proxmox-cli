@@ -137,7 +137,10 @@ ostemplate = "local:vztmpl/almalinux-9-default_20240911_amd64.tar.xz"
 ##   the .env file), or from that file (an absolute path or ~/...; one trailing newline is dropped).
 ##   The plan, also a stored one, only holds the name or the path, never the password. If the
 ##   variable is unset or empty, or the file cannot be read, nothing is applied. Set at most one of
-##   password, password_env and password_file. Examples (not enabled: only one may be set):
+##   password, password_env and password_file. password_env may not name the PVE API token
+##   (PROXMOX_TOKEN_*, *_TOKEN_VALUE), password_file may not be this tool's plan key or the .env
+##   file, and a file outside your home directory is warned about when the plan is applied: the
+##   value is sent to the node as the root password. Examples (not enabled: only one may be set):
 ##     password_env  = "CT_ROOT_PASSWORD"
 ##     password_file = "~/.secrets/ct-root-password"
 
@@ -657,6 +660,7 @@ network "net0" {
 ##            (it is retried until then; the CT is not checked for an address, and for internet
 ##            only if the `internet` block below asks for it).
 ##   variables  map of NAME = value (string, number or boolean; NAME is letters, digits and _, not
+##            Every value is shown as (sensitive) by `ct validate --json` and in logs, whatever its name.
 ##            starting with a digit). proxmox fills them in, before anything runs: every `{{ NAME }}`
 ##            (spaces inside are optional) in a `chroot` / `boot` script is replaced by the value,
 ##            and the shell only gets the finished script, so the variables exist in Python only,

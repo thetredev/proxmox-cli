@@ -478,8 +478,9 @@ privilege. Without either, a warning says that part is missing. A text that HCL2
 # Parse and validate `<config file>` (HCL2). Does not talk to PVE. Nothing is printed but "is valid".
 proxmox ct validate <config file>
 
-# The same, and print the configuration as JSON (`-j`). The root password is shown as (sensitive),
-# unless you add --show-sensitive.
+# The same, and print the configuration as JSON (`-j`). The root password, every value of
+# `bootstrap { variables }` and anything else named like a secret (`password`, `token`, `secret`,
+# `credential`, `private_key`, `api_key`, ...) is shown as (sensitive), unless you add --show-sensitive.
 proxmox ct validate <config file> --json
 
 # Read `<config file>` and check it against the PVE API. Print the diff. Always a dry run: it only
@@ -653,7 +654,10 @@ scripts as root on it. So:
 - Signed or not, a loaded plan is checked: its stored configuration must be valid and must be what
   its desired state was made from (that is what `--replan` plans again from, and where the bootstrap
   scripts come from), and every step must be an API call this tool makes, on this CT, with
-  parameters it sets. At apply time the plan's node must be a node of the cluster.
+  parameters it sets. At apply time the plan's node must be a node of the cluster, and the stored
+  steps must be exactly the steps that planning the stored configuration against the node gives: a
+  diff file whose steps were edited (also with `--trust-plan`) is refused, since what you read in the
+  plan would not be what is applied.
 - A diff file says which kind of guest it is about (a CT); `ct apply` and `ct diff` refuse one about
   anything else. A diff file stored by an older version of this tool (an older diff file format) is
   refused with "make the plan again": run `ct plan --output` again.
@@ -960,6 +964,9 @@ optionally `PROXMOX_CA_BUNDLE`, `PROXMOX_SSL_FINGERPRINT` and `PROXMOX_VERIFY_SS
 - `PROXMOX_HOST` and `PROXMOX_TOKEN_VALUE` must come from the same place: both from `.env`, or both
   from the environment. Otherwise the command stops with an error, so that a `.env` file in a
   directory you happen to be in cannot send the token of your environment to a host of its own.
+- `PROXMOX_VERIFY_SSL`, `PROXMOX_CA_BUNDLE` and `PROXMOX_SSL_FINGERPRINT` must come from the same
+  place as `PROXMOX_TOKEN_VALUE` too: a `.env` file in the directory you happen to be in cannot turn
+  off, or replace, the check of the certificate of the host your environment's token is sent to.
 - A `.env` file that other users can read (or write) is warned about: `chmod 600 .env`.
 - The node's certificate is verified. PVE signs it with its own CA: copy the node's
   `/etc/pve/pve-root-ca.pem` and set `PROXMOX_CA_BUNDLE` to that file.

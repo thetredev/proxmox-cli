@@ -26,6 +26,12 @@ ALMA_HCL = (
 )
 
 
+@pytest.fixture
+def forged_steps_allowed(monkeypatch):
+    """For tests of how a step runs: their steps are not what the configuration gives (see the tests of the check)."""
+    monkeypatch.setattr(apply_module, "_require_steps_of_desired", lambda *_: None)
+
+
 def run(
     plan, api, *, force=False, confirm=lambda guest: True, task_timeout=1800.0, monotonic=time.monotonic, **options
 ):
@@ -483,7 +489,7 @@ def test_steps_before_the_failure_are_reported_as_applied():
     assert len(api.writes) == 2
 
 
-def test_every_http_method_is_used_for_its_step():
+def test_every_http_method_is_used_for_its_step(forged_steps_allowed):
     plan = drifted_plan()
     plan = replace(
         plan,
@@ -561,7 +567,7 @@ def test_steps_with_unknown_parameters_are_refused_before_anything_runs(step, pr
     assert api.writes == []
 
 
-def test_every_kind_of_step_the_tool_makes_is_accepted():
+def test_every_kind_of_step_the_tool_makes_is_accepted(forged_steps_allowed):
     steps = [
         Step(
             "PUT", "nodes/pve/lxc/100/config", {"mp1": "ct:5,mp=/x", "delete": "net1,unused0,cores", "digest": "d"}, "a"
@@ -778,7 +784,7 @@ def test_raw_steps_are_only_for_this_ct(path):
     assert shell.writes == []
 
 
-def test_a_raw_step_in_a_plan_that_never_needed_ssh_is_refused_without_a_login():
+def test_a_raw_step_in_a_plan_that_never_needed_ssh_is_refused_without_a_login(forged_steps_allowed):
     plan = raw_plan()
     prior = {key: value for key, value in plan.prior.items() if key != "lxc"}
     desired = {key: value for key, value in plan.desired.items() if key != "lxc"}
@@ -1116,6 +1122,112 @@ def test_a_password_file_that_cannot_be_used_stops_before_anything_is_written(tm
     with pytest.raises(ApplyError, match=f"password: .*{message}.*nothing was applied"):
         run(secret_plan(f'password_file = "{secret}"\n'), api)
     assert api.writes == []
+
+
+def test_a_password_env_may_not_name_the_api_token(monkeypatch, forged_steps_allowed):
+    plan = secret_plan('password_env = "CT_ROOT_PW"\n')
+    forged = replace(
+        plan,
+        steps=[
+            replace(plan.steps[0], params={**plan.steps[0].params, "password": {"env": "PROXMOX_TOKEN_VALUE"}}),
+            *plan.steps[1:],
+        ],
+    )
+    monkeypatch.setenv("PROXMOX_TOKEN_VALUE", "the-api-token")
+    _responses, api = creation_node()
+
+    with pytest.raises(ApplyError, match="PROXMOX_TOKEN_VALUE is the PVE API token, not a password"):
+        run(forged, api)
+    assert api.writes == []
+
+
+def test_a_password_file_may_not_be_the_plan_key_or_the_env_file(isolated_cwd):
+    from proxmox.planfile import load_or_create_key, plan_key_path
+
+    load_or_create_key()
+    (isolated_cwd / ".env").write_text("PROXMOX_TOKEN_VALUE=x\n")
+    for path in (plan_key_path(), isolated_cwd / ".env"):
+        _responses, api = creation_node()
+        with pytest.raises(ApplyError, match="holds this tool's own secrets"):
+            run(secret_plan(f'password_file = "{path}"\n'), api)
+        assert api.writes == []
+
+
+def test_a_password_file_outside_the_home_directory_is_warned_about(tmp_path, caplog):
+    secret = tmp_path / "pw"
+    secret.write_text("s3cret-from-file\n")
+    _responses, api = creation_node()
+
+    run(secret_plan(f'password_file = "{secret}"\n'), api)
+
+    assert "is outside your home directory" in caplog.text
+
+
+def test_a_password_file_is_refused_when_the_home_directory_is_unknown(monkeypatch, tmp_path):
+    secret = tmp_path / "pw"
+    secret.write_text("s3cret-from-file\n")
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(apply_module.Path, "home", staticmethod(no_home))
+    _responses, api = creation_node()
+
+    with pytest.raises(ApplyError, match=r"password: cannot read .*Could not determine home"):
+        run(secret_plan(f'password_file = "{secret}"\n'), api)
+    assert api.writes == []
+
+
+def test_a_password_file_in_the_home_directory_is_not_warned_about(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    secret = tmp_path / "pw"
+    secret.write_text("s3cret-from-file\n")
+    _responses, api = creation_node()
+
+    run(secret_plan(f'password_file = "{secret}"\n'), api)
+
+    assert "outside your home directory" not in caplog.text
+
+
+# --- the steps are what the configuration gives ---------------------------------------------------
+
+
+def test_a_forged_create_step_is_refused_even_though_each_part_looks_fine():
+    plan = secret_plan("")
+    create = plan.steps[0]
+    forged = replace(plan, steps=[replace(create, params={**create.params, "mp0": "/,mp=/host,ro=0"}), *plan.steps[1:]])
+    _responses, api = creation_node()
+
+    with pytest.raises(ApplyError, match="steps of the diff file are not what its configuration gives"):
+        run(forged, api)
+    assert api.writes == []
+
+
+def test_a_forged_value_in_an_update_step_is_refused():
+    plan = drifted_plan()
+    index = next(i for i, step in enumerate(plan.steps) if step.method == "PUT" and step.path.endswith("/config"))
+    step = plan.steps[index]
+    key = next(key for key in step.params if key not in ("digest", "delete"))
+    forged_params = {**step.params, key: "9999"}
+    forged = replace(plan, steps=[*plan.steps[:index], replace(step, params=forged_params), *plan.steps[index + 1 :]])
+    api = converging(drifted_responses(), alma_responses)
+
+    with pytest.raises(ApplyError, match="not what its configuration gives"):
+        run(forged, api)
+    assert api.writes == []
+
+
+def test_a_digest_that_differs_is_no_forgery():
+    plan = drifted_plan()  # Proxmox's digest is refreshed at apply time, so it is not compared
+    steps = [
+        replace(step, params={**step.params, "digest": "old"}) if "digest" in step.params else step
+        for step in plan.steps
+    ]
+    api = converging(drifted_responses(), alma_responses)
+
+    result, _, _ = run(replace(plan, steps=steps), api)
+
+    assert result.executed == len(steps)
 
 
 # --- applying parts of a plan (--hcl) -----------------------------------------------------------

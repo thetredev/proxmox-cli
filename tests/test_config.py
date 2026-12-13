@@ -335,10 +335,27 @@ def test_empty_dotenv_value_is_missing(isolated_cwd):
         PveConfig.from_env({k: v for k, v in VALID_ENV.items() if k != "PROXMOX_HOST"})
 
 
-def test_verify_ssl_can_be_set_in_dotenv(isolated_cwd):
-    write_env_file(isolated_cwd, "PROXMOX_VERIFY_SSL=off\n")
+def test_verify_ssl_can_be_set_in_dotenv_with_the_token(isolated_cwd):
+    write_env_file(isolated_cwd, "\n".join([*(f"{k}={v}" for k, v in VALID_ENV.items()), "PROXMOX_VERIFY_SSL=off"]))
 
-    config = PveConfig.from_env(VALID_ENV)
+    config = PveConfig.from_env({})
+
+    assert config.verify_ssl is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["PROXMOX_VERIFY_SSL=off", "PROXMOX_CA_BUNDLE=/tmp/ca.pem", f"PROXMOX_SSL_FINGERPRINT={'ab' * 32}"],
+)
+def test_a_dotenv_cannot_change_how_the_certificate_of_the_environments_token_is_checked(isolated_cwd, line):
+    write_env_file(isolated_cwd, line + "\n")
+
+    with pytest.raises(ConfigError, match=rf"PROXMOX_TOKEN_VALUE comes from the environment but {line.split('=')[0]}"):
+        PveConfig.from_env(VALID_ENV)
+
+
+def test_a_certificate_setting_of_the_environment_is_fine_with_a_token_of_the_environment():
+    config = PveConfig.from_env({**VALID_ENV, "PROXMOX_VERIFY_SSL": "off"}, env_file=None)
 
     assert config.verify_ssl is False
 

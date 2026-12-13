@@ -69,14 +69,15 @@ Nothing was run beyond one in-process probe for finding 1 (deleted afterwards). 
 - Remote commands use `shlex.join`; scripts go on stdin; SSH host keys strict; key from the agent.
 - Destroy and raw-option steps tightly validated; `clean_env` strips API credentials before pyinfra.
 
-### Fix checklist (not started)
+### Fix checklist
 Each fix needs tests, README / `configs/ct.hcl` / AGENTS.md updates and `gen/genall.sh` as the last step.
-- [ ] 1 steps vs desired
-- [ ] 2 redaction
-- [ ] 3 TLS origin rule
-- [ ] 4 secret sources
-- [ ] 5 smaller items
+- [x] 1 steps vs desired: `apply._require_steps_of_desired` plans `desired` again and requires equal steps (digest aside) when the stored steps run (not with `--hcl` / `--replan`, which plan again anyway). It runs after `_validate_steps`, so a forged shape is still refused with its own message. `destroy_volumes` is still taken from the stored steps (it is the user's choice at plan time); a destroy step stays limited to a volume the diff removes and `_validate_destroy_step`'s checks.
+- [x] 2 redaction: names are matched by parts and words (`report.SECRET_PARTS`, `SECRET_WORDS`; `keyctl`, `ssh-public-keys` and `password_env` / `password_file` stay visible), and every value of `bootstrap.variables` is hidden.
+- [x] 3 TLS origin rule: `PROXMOX_VERIFY_SSL`, `PROXMOX_CA_BUNDLE` and `PROXMOX_SSL_FINGERPRINT` must come from the token's origin. The SSH settings were left as they are: they cannot change which host the token goes to, and the host key is checked strictly.
+- [x] 4 secret sources: `password_env` refuses the token variables (validation and apply); `password_file` refuses the plan key and `.env`, and warns outside the home directory.
+- [x] 5 smaller items: dangling-link recursion (the key is written to a temporary file and linked into place; this also fixes K6), key owner check, `_Stream` keeps the last 1 MiB and no longer scans the whole buffer (also M3), `pve._pin_fingerprint` checks that the pin took effect, the header version must equal the payload's (PF3, in part). The header is still not covered by the HMAC: that needs a format change, which bumps `PLAN_VERSION`.
 - [-] 6 deferred to v0.2.0 on purpose (see above)
+
 
 ## Correctness and convergence pass (done)
 
