@@ -6,6 +6,13 @@ Source: `proxmox/ct.py`
 
 Loading of container (CT) definitions written in HCL2.
 
+## Constants
+
+- `MAX_CONFIG_BYTES`
+- `MAX_CONFIG_VALUES`
+- `MAX_INCLUDE_DEPTH`
+- `MAX_INCLUDED_FILES`
+
 ## Public
 
 ### `load_ct_config`
@@ -22,9 +29,12 @@ other files first (like C's `#include`, see `merge_configs`); the result is vali
 a whole, so an included file may be a partial config. See `proxmox.ct_validation` for the
 checks applied to the result.
 
+An include is relative to the file that names it, or absolute (used as it is); nothing else is searched.
+The files are limited in size and number (see `MAX_CONFIG_BYTES` and the other limits).
+
 Raises:
-    ConfigError: if a file cannot be read, is not valid HCL2, includes itself, or the
-        merged config fails validation.
+    ConfigError: if a file cannot be read, is too large, is not valid HCL2, includes itself or
+        goes past a limit, or the merged config fails validation.
 
 ### `load_ct_config_with_digest`
 
@@ -87,13 +97,69 @@ changes only the keys it sets, so `cpu { cores = 2 }` keeps the other `cpu` opti
 def _digest(files: dict[Path, bytes]) -> str
 ```
 
-### `_load`
+### class `_Loader`
 
 ```python
-def _load(path: Path, stack: tuple[Path, ...], files: dict[Path, bytes], blocks: dict[str, Any] | None=None) -> dict[str, Any]
+class _Loader
 ```
 
-The merged config of `path`; `files` gets every file read and its bytes, in order.
+Reads a top-level file and the files it includes, each once: `files` gets their bytes, in order.
+
+Includes are relative to the including file or absolute, and may name any file, at most
+`MAX_INCLUDE_DEPTH` levels deep, with at most `MAX_INCLUDED_FILES` files in all. A file that was
+loaded before is not read again: its merged result is reused.
+
+#### `__init__`
+
+```python
+def __init__(self, blocks: dict[str, Any]) -> None
+```
+
+#### `load`
+
+```python
+def load(self, path: Path) -> dict[str, Any]
+```
+
+The merged config of the top-level file `path`.
+
+#### `_load`
+
+```python
+def _load(self, path: Path, stack: tuple[Path, ...]) -> dict[str, Any]
+```
+
+#### `_include_target`
+
+```python
+def _include_target(self, path: Path, name: str) -> Path
+```
+
+The file an `includes` entry names: relative to the including file, or absolute.
+
+### `_read`
+
+```python
+def _read(path: Path) -> bytes
+```
+
+The bytes of a config file, at most `MAX_CONFIG_BYTES` + 1 of them read (a larger file is refused).
+
+### `_position`
+
+```python
+def _position(exc: LarkError) -> str
+```
+
+Where a syntax error is. The token's text is left out: it may be a secret (a file that is no definition).
+
+### `_count_values`
+
+```python
+def _count_values(data: Any) -> int
+```
+
+The list items and map entries of parsed data, counted without recursion (a deep nesting is refused later).
 
 ### `_parse`
 

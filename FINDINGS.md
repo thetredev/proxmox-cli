@@ -532,8 +532,8 @@ Reviewed by reading: `ct_validation.render_script` and the bootstrap command bui
 - A NUL byte in a host name is rejected with a clear message; include loops are detected and named; duplicate blocks are rejected; the 8,192-character limit on text works.
 
 ### Fix checklist (not started)
-- [ ] H1 confine includes; no token text in parse errors (do first: cheap and the most exposed)
-- [ ] H2 size limit before parsing
+- [x] H1 no token text in parse errors (done: a syntax error says `syntax error at line N, column M` only, and a file that is not UTF-8 says so without its bytes). Confinement of includes (the fix suggested above) was **not** adopted: the owner wants system-wide HCL files includable, as with C's `#include`, so absolute paths and `..` stay allowed. The remaining risk is what the finding describes: an include of a secret file reads it, which the owner accepts as the price of that feature; only a parse error would have shown its content, and that is gone.
+- [x] H2 size limit before parsing: `MAX_CONFIG_BYTES` (1 MiB) per file, read with a bound before parsing; `MAX_CONFIG_VALUES` (10,000 list items and map entries per file, counted after parsing, iteratively) instead of per-field caps, which covers `environment`, `tags`, `bootstrap.variables` and the rest in one rule (see M1).
 - [ ] H3 upper bounds; `PlanFileError` for `dumps` errors
 - [ ] H4 duplicate attributes
 - [ ] H5 `RecursionError` -> `ConfigError`
@@ -567,7 +567,7 @@ Until the fixes land, the text should say what is true (or the code should be fi
 - README feature list: "Safe by default: ... secrets never printed" (findings 2 and H1 show where they can be) and "verified TLS" (a `.env` can turn it off, finding 3).
 - AGENTS.md "Error handling": "Raise one of the user-facing errors ... instead of letting a raw exception escape". R4, H3 and H5 are raw exceptions that do escape.
 - AGENTS.md "every command has a timeout" is true for SSH commands only: API calls have proxmoxer's fixed 5 s (R1) and pyinfra none (R7). The README has no word about the API timeout.
-- `ct.hcl` documents `includes` as "pull in other files" without saying that any path, also absolute or `..`, is read (H1).
+- `ct.hcl` documents `includes` as "pull in other files" without saying that any path, also absolute or `..`, is read (H1). Done: `ct.hcl`, `vm.hcl` and the README now say where includes may point and what the limits are.
 
 ### DA4. Rollback guidance for VMs is inconsistent (low-medium; generated text, so it is also in the man pages)
 - `--snapshots` help (`cli/parser.py` line 320) says that for a VM the snapshot of a failed change is kept "to roll back to (in the Proxmox web interface)". `vm rollback` exists, and `vm snapshot --help` says "`vm rollback` goes back to it".
@@ -739,8 +739,8 @@ The tool is short-lived, so only peak size matters, not leaks.
 - Parsing a config reads each file once (`load_ct_config_with_digest`).
 
 ### Fix checklist (not started)
-- [ ] M1 file size limit before parsing, entry caps in validation
-- [ ] M2 include cache, depth and file count limits
+- [x] M1 file size limit before parsing, entry caps: the same limits as H2. A 20 MiB file is refused after reading 1 MiB + 1 byte, before parsing.
+- [x] M2 include cache, depth and file count limits: a file is loaded and merged once per configuration (`_Loader`, the cache of finished loads; loops are still detected while a file is in progress), `MAX_INCLUDE_DEPTH` 16, `MAX_INCLUDED_FILES` 64.
 - [ ] M3 keep only the tail of remote output
 - [ ] M4 lower `MAX_PLAN_SIZE` (optional)
 

@@ -1,11 +1,13 @@
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
+from lark.exceptions import LarkError
 
-from proxmox import cli
+from proxmox import cli, ct
 from proxmox.config import ConfigError
 from proxmox.ct import config_digest, load_ct_config, load_ct_config_with_digest, load_with_includes, merge_configs
 from proxmox.ct_model import canonicalize
@@ -200,16 +202,48 @@ def test_ipset_entries_and_lxc_blocks(write):
 def test_includes_nest_and_are_relative_to_the_including_file(write):
     write("shared/base.hcl", 'ostype = "centos"\n')
     write("shared/web.hcl", 'includes = ["base.hcl"]\ntimezone = "UTC"\n')
-    main = write("cts/web.hcl", 'includes = ["../shared/web.hcl"]\nhostname = "web"\n')
+    main = write("web.hcl", 'includes = ["shared/web.hcl"]\nhostname = "web"\n')
 
     config = load_ct_config(main)
 
     assert (config["ostype"], config["timezone"], config["hostname"]) == ("centos", "UTC", "web")
 
 
-def test_an_absolute_path_works(write, tmp_path):
-    base = write("elsewhere/base.hcl", 'ostype = "debian"\n')
-    main = write("m.hcl", f'includes = ["{base}"]\nhostname = "x"\n')
+def test_a_parent_directory_and_a_symbolic_link_are_followed_like_any_other_path(write, tmp_path):
+    base = write("common/base.hcl", 'ostype = "debian"\n')
+    write("cts/placeholder.hcl", "")
+    (tmp_path / "cts" / "link.hcl").symlink_to(base)
+
+    up = write("cts/a.hcl", 'includes = ["../common/base.hcl"]\nhostname = "x"\n')
+    linked = write("cts/b.hcl", 'includes = ["link.hcl"]\nhostname = "x"\n')
+
+    assert load_ct_config(up)["ostype"] == "debian"
+    assert load_ct_config(linked)["ostype"] == "debian"
+
+
+def test_an_absolute_path_is_read_from_where_it_is(write, tmp_path):
+    base = write("system/shared.hcl", 'ostype = "debian"\n')
+    main = write("cts/m.hcl", f'includes = ["{base}"]\nhostname = "x"\n')
+
+    assert load_ct_config(main)["ostype"] == "debian"
+
+
+def test_a_relative_name_is_relative_to_the_file_that_names_it_not_to_the_top_level_file(write):
+    write("cts/sub/base.hcl", 'ostype = "debian"\n')
+    write("cts/sub/middle.hcl", 'includes = ["base.hcl"]\n')
+    main = write("cts/web.hcl", 'includes = ["sub/middle.hcl"]\nhostname = "x"\n')
+
+    assert load_ct_config(main)["ostype"] == "debian"
+
+
+def test_a_missing_absolute_include_is_an_error(write, tmp_path):
+    main = write("m.hcl", f'includes = ["{tmp_path / "nowhere.hcl"}"]\n')
+    with pytest.raises(ConfigError, match="not found"):
+        load_ct_config(main)
+
+
+def test_the_top_level_file_may_be_anywhere(write, tmp_path):
+    main = write("elsewhere/m.hcl", 'ostype = "debian"\nhostname = "x"\n')
     assert load_ct_config(main)["ostype"] == "debian"
 
 
@@ -388,8 +422,8 @@ def test_the_config_and_its_digest_come_from_one_read_of_every_file(write, monke
     write("t.hcl", 'ostype = "centos"\n')
     main = write("m.hcl", 'includes = ["t.hcl"]\nhostname = "x"\n')
     reads: list[str] = []
-    real = Path.read_bytes
-    monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self.name) or real(self))
+    real = ct._read
+    monkeypatch.setattr(ct, "_read", lambda path: reads.append(path.name) or real(path))
 
     config, digest = load_ct_config_with_digest(main)
 
@@ -439,3 +473,100 @@ def test_the_canonical_form_runs_prepended_then_listed_then_appended_scripts(wri
     canonical = canonicalize(load_ct_config(main))["bootstrap"]
 
     assert canonical == {"chroot": ["1", "2", "3"], "boot": ["c"]}
+
+
+# --- what a definition may be: parse errors, size, number of values, depth, files, reuse ----------
+
+
+def test_a_syntax_error_gives_its_place_and_never_the_token_text(write):
+    secret = write("env", "PROXMOX_TOKEN_VALUE FAKE-SECRET-123\n")
+    main = write("m.hcl", f'includes = ["{secret.name}"]\n')
+
+    with pytest.raises(ConfigError) as error:
+        load_ct_config(main)
+
+    assert re.fullmatch(
+        rf"invalid HCL2 in {re.escape(str(secret))}: syntax error at line \d+, column \d+", str(error.value)
+    )
+    assert "FAKE-SECRET" not in str(error.value) and "PROXMOX" not in str(error.value)
+
+
+def test_a_file_that_is_not_utf8_is_refused_without_its_bytes(write, tmp_path):
+    path = tmp_path / "m.hcl"
+    path.write_bytes(b'hostname = "\xff\xfe"\n')
+
+    with pytest.raises(ConfigError, match="not UTF-8 text"):
+        load_ct_config(path)
+
+
+def test_a_file_larger_than_the_limit_is_refused_before_it_is_parsed(write, monkeypatch):
+    monkeypatch.setattr(ct, "MAX_CONFIG_BYTES", 40)
+    main = write("m.hcl", 'hostname = "x"\n' + "# padding\n" * 10)
+
+    with pytest.raises(ConfigError, match="is larger than 40 bytes"):
+        load_ct_config(main)
+
+
+def test_a_file_at_the_limit_is_read(write, monkeypatch):
+    main = write("m.hcl", 'hostname = "x"\n')
+    monkeypatch.setattr(ct, "MAX_CONFIG_BYTES", len(main.read_bytes()))
+
+    assert load_ct_config(main)["hostname"] == "x"
+
+
+def test_too_many_values_in_one_file_are_refused(write, monkeypatch):
+    monkeypatch.setattr(ct, "MAX_CONFIG_VALUES", 5)
+    items = ", ".join(f'"t{i}"' for i in range(6))
+    main = write("m.hcl", f'hostname = "x"\ntags = [{items}]\n')
+
+    with pytest.raises(ConfigError, match="has more than 5 values"):
+        load_ct_config(main)
+
+
+def test_the_shipped_samples_are_far_below_the_limits():
+    samples = Path(__file__).parent / "ct"
+    for sample in samples.glob("*.hcl"):
+        assert len(sample.read_bytes()) < ct.MAX_CONFIG_BYTES // 16, sample.name
+
+
+def test_includes_nest_only_to_the_depth_limit(write, monkeypatch):
+    monkeypatch.setattr(ct, "MAX_INCLUDE_DEPTH", 2)
+    write("c.hcl", 'ostype = "debian"\n')
+    write("b.hcl", 'includes = ["c.hcl"]\n')
+    write("a.hcl", 'includes = ["b.hcl"]\n')
+    main = write("m.hcl", 'includes = ["a.hcl"]\nhostname = "x"\n')
+
+    with pytest.raises(ConfigError, match="nest more than 2 levels deep"):
+        load_ct_config(main)
+    monkeypatch.setattr(ct, "MAX_INCLUDE_DEPTH", 4)
+    assert load_ct_config(main)["ostype"] == "debian"
+
+
+def test_the_number_of_included_files_is_limited(write, monkeypatch):
+    monkeypatch.setattr(ct, "MAX_INCLUDED_FILES", 3)
+    names = [write(f"f{i}.hcl", f'tags = ["{i}"]\n').name for i in range(3)]
+    main = write("m.hcl", f'includes = {json.dumps(names)}\nhostname = "x"\n')
+
+    with pytest.raises(ConfigError, match="more than 3 files would be read"):
+        load_ct_config(main)
+    assert load_ct_config(write("ok.hcl", f'includes = {json.dumps(names[:2])}\nhostname = "x"\n'))
+
+
+def test_a_file_included_through_two_paths_is_read_once(write, monkeypatch):
+    write("base.hcl", 'ostype = "centos"\n')
+    write("a.hcl", 'includes = ["base.hcl"]\ntimezone = "UTC"\n')
+    write("b.hcl", 'includes = ["base.hcl"]\ntags = ["b"]\n')
+    main = write("m.hcl", 'includes = ["a.hcl", "b.hcl"]\nhostname = "x"\n')
+    reads: list[str] = []
+    real = ct._read
+    monkeypatch.setattr(ct, "_read", lambda path: reads.append(path.name) or real(path))
+
+    config, files = load_with_includes(main)
+
+    assert sorted(reads) == ["a.hcl", "b.hcl", "base.hcl", "m.hcl"]
+    assert config["tags"] == ["b"] and config["ostype"] == "centos"
+    assert [file.name for file in files] == ["base.hcl", "a.hcl", "b.hcl", "m.hcl"]
+
+
+def test_a_syntax_error_without_a_place_says_so():
+    assert ct._position(LarkError("no place")) == "syntax error"

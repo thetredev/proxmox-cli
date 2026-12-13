@@ -24,6 +24,10 @@
 ##   Includes may nest (a loop is an error). An included file may be incomplete: only the merged
 ##   result is checked. `includes` is only allowed at the top of a file. (Written as a "##" comment
 ##   here because the disabled examples below must stay valid on their own.)
+##   An include is relative to the file that names it, or absolute (`includes = ["/etc/pve/shared.hcl"]`);
+##   nothing else is searched. The files are limited: a
+##   file is at most 1 MiB and has at most 10,000 list items and map entries, includes nest at most
+##   16 levels and at most 64 files are read.
 ##
 ## General rules
 ##   * The file is the whole truth about an EXISTING CT: what it does not set is reset to the

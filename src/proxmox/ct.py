@@ -21,6 +21,11 @@ _HCL_OPTIONS = SerializationOptions(
     preserve_heredocs=False,
 )
 _BLOCK_MARKER = "__is_block__"
+# Limits on what a definition may be (a definition is a few KiB; the samples are the largest real examples):
+MAX_CONFIG_BYTES = 1024 * 1024  # one file, read before it is parsed
+MAX_CONFIG_VALUES = 10_000  # list items and map entries in one file, after it is parsed
+MAX_INCLUDE_DEPTH = 16  # includes inside includes, one after the other
+MAX_INCLUDED_FILES = 64  # distinct files read for one configuration
 
 
 def load_ct_config(path: Path) -> dict[str, Any]:
@@ -32,9 +37,12 @@ def load_ct_config(path: Path) -> dict[str, Any]:
     a whole, so an included file may be a partial config. See ``proxmox.ct_validation`` for the
     checks applied to the result.
 
+    An include is relative to the file that names it, or absolute (used as it is); nothing else is searched.
+    The files are limited in size and number (see ``MAX_CONFIG_BYTES`` and the other limits).
+
     Raises:
-        ConfigError: if a file cannot be read, is not valid HCL2, includes itself, or the
-            merged config fails validation.
+        ConfigError: if a file cannot be read, is too large, is not valid HCL2, includes itself or
+            goes past a limit, or the merged config fails validation.
     """
     return load_ct_config_with_digest(path)[0]
 
@@ -54,13 +62,13 @@ def load_config_with_digest(
 
     The loading every kind of guest shares: only the blocks and the validation differ.
     """
-    files: dict[Path, bytes] = {}
-    data = _load(path, (), files, blocks)
+    loader = _Loader(blocks)
+    data = loader.load(path)
     try:
         validate(data)
     except ConfigError as exc:
         raise ConfigError(f"invalid config {path}: {exc}") from exc
-    return data, _digest(files)
+    return data, _digest(loader.files)
 
 
 def config_digest(path: Path) -> str:
@@ -69,9 +77,9 @@ def config_digest(path: Path) -> str:
     For a file without ``includes`` this is the SHA-256 of the file's bytes, so a plan notices
     when any of the files behind its configuration changed.
     """
-    files: dict[Path, bytes] = {}
-    _load(path, (), files)
-    return _digest(files)
+    loader = _Loader(_BLOCKS)
+    loader.load(path)
+    return _digest(loader.files)
 
 
 def _digest(files: dict[Path, bytes]) -> str:
@@ -88,43 +96,108 @@ def load_with_includes(path: Path) -> tuple[dict[str, Any], list[Path]]:
 
     The files are listed in the order they were read: included files first, ``path`` last.
     """
-    files: dict[Path, bytes] = {}
-    return _load(path, (), files), list(files)
+    loader = _Loader(_BLOCKS)
+    data = loader.load(path)
+    return data, list(loader.files)
 
 
-def _load(
-    path: Path, stack: tuple[Path, ...], files: dict[Path, bytes], blocks: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """The merged config of ``path``; ``files`` gets every file read and its bytes, in order."""
-    resolved = path.resolve()
-    if resolved in stack:
-        chain = " -> ".join(str(item) for item in (*stack, resolved))
-        raise ConfigError(f"include loop: {chain}")
-    try:
-        content = path.read_bytes()
-    except OSError as exc:
-        raise ConfigError(f"cannot read config file {path}: {exc.strerror or exc}") from exc
-    data = _parse(path, content)
+class _Loader:
+    """Reads a top-level file and the files it includes, each once: ``files`` gets their bytes, in order.
 
-    includes = data.pop("includes", [])
-    if not isinstance(includes, list) or not all(isinstance(item, str) and item for item in includes):
-        raise ConfigError(f'invalid config {path}: includes must be a list of file names: includes = ["a.hcl"]')
+    Includes are relative to the including file or absolute, and may name any file, at most
+    ``MAX_INCLUDE_DEPTH`` levels deep, with at most ``MAX_INCLUDED_FILES`` files in all. A file that was
+    loaded before is not read again: its merged result is reused.
+    """
 
-    merged: dict[str, Any] = {}
-    for name in includes:
-        target = path.parent / name  # relative to the including file; absolute paths work as is
+    def __init__(self, blocks: dict[str, Any]) -> None:
+        self.blocks = blocks
+        self.files: dict[Path, bytes] = {}
+        self.loaded: dict[Path, dict[str, Any]] = {}
+
+    def load(self, path: Path) -> dict[str, Any]:
+        """The merged config of the top-level file ``path``."""
+        return self._load(path, ())
+
+    def _load(self, path: Path, stack: tuple[Path, ...]) -> dict[str, Any]:
+        resolved = path.resolve()
+        if resolved in stack:
+            chain = " -> ".join(str(item) for item in (*stack, resolved))
+            raise ConfigError(f"include loop: {chain}")
+        if resolved in self.loaded:
+            return self.loaded[resolved]
+        if len(stack) >= MAX_INCLUDE_DEPTH:
+            raise ConfigError(f"includes nest more than {MAX_INCLUDE_DEPTH} levels deep (at {path})")
+        if resolved not in self.files and len(self.files) + len(stack) >= MAX_INCLUDED_FILES:
+            raise ConfigError(f"more than {MAX_INCLUDED_FILES} files would be read for one configuration")
+        content = _read(path)
+        data = _parse(path, content)
+
+        includes = data.pop("includes", [])
+        if not isinstance(includes, list) or not all(isinstance(item, str) and item for item in includes):
+            raise ConfigError(f'invalid config {path}: includes must be a list of file names: includes = ["a.hcl"]')
+
+        merged: dict[str, Any] = {}
+        for name in includes:
+            target = self._include_target(path, name)
+            merged = _merge(merged, self._load(target, (*stack, resolved)), self.blocks)
+        self.files.setdefault(resolved, content)
+        result = _merge(merged, data, self.blocks)
+        self.loaded[resolved] = result
+        return result
+
+    def _include_target(self, path: Path, name: str) -> Path:
+        """The file an ``includes`` entry names: relative to the including file, or absolute."""
+        target = (path.parent / name).resolve()  # an absolute name replaces the directory
         if not target.is_file():
             raise ConfigError(f"cannot read config file {target}: not found (included from {path})")
-        merged = _merge(merged, _load(target, (*stack, resolved), files, blocks), blocks or _BLOCKS)
-    files.setdefault(resolved, content)
-    return _merge(merged, data, blocks or _BLOCKS)
+        return target
+
+
+def _read(path: Path) -> bytes:
+    """The bytes of a config file, at most ``MAX_CONFIG_BYTES`` + 1 of them read (a larger file is refused)."""
+    try:
+        with path.open("rb") as handle:
+            content = handle.read(MAX_CONFIG_BYTES + 1)
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {path}: {exc.strerror or exc}") from exc
+    if len(content) > MAX_CONFIG_BYTES:
+        raise ConfigError(f"config file {path} is larger than {MAX_CONFIG_BYTES} bytes")
+    return content
+
+
+def _position(exc: LarkError) -> str:
+    """Where a syntax error is. The token's text is left out: it may be a secret (a file that is no definition)."""
+    line, column = getattr(exc, "line", None), getattr(exc, "column", None)
+    if isinstance(line, int) and isinstance(column, int):
+        return f"syntax error at line {line}, column {column}"
+    return "syntax error"
+
+
+def _count_values(data: Any) -> int:
+    """The list items and map entries of parsed data, counted without recursion (a deep nesting is refused later)."""
+    total, pending = 0, [data]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            total += len(node)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            total += len(node)
+            pending.extend(node)
+    return total
 
 
 def _parse(path: Path, content: bytes) -> dict[str, Any]:
     try:
-        data = hcl2.loads(content.decode("utf-8"), serialization_options=_HCL_OPTIONS)
-    except (LarkError, UnicodeDecodeError) as exc:
-        raise ConfigError(f"invalid HCL2 in {path}: {exc}") from exc
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"invalid HCL2 in {path}: the file is not UTF-8 text") from exc
+    try:
+        data = hcl2.loads(text, serialization_options=_HCL_OPTIONS)
+    except LarkError as exc:
+        raise ConfigError(f"invalid HCL2 in {path}: {_position(exc)}") from exc
+    if _count_values(data) > MAX_CONFIG_VALUES:
+        raise ConfigError(f"config file {path} has more than {MAX_CONFIG_VALUES} values")
     return _drop_block_markers(data)
 
 

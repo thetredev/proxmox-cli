@@ -248,7 +248,10 @@ including file), like C's `#include`: the included files are read first and what
 file sets wins. Attributes are replaced, blocks such as `cpu`, `memory` or `firewall` are merged
 option by option, `network "net0"` / `mount_point "/srv"` blocks are merged by label, and firewall
 rules are appended. Included files may be partial and may include others. A plan made from files
-with includes also notices when an included file changes. Details in [configs/ct.hcl](configs/ct.hcl).
+with includes also notices when an included file changes. An include is a path relative to the file that
+names it, or an absolute path (nothing else is searched). Files are limited to 1 MiB and 10,000 list items and
+map entries each, 16 levels of includes and 64 files per configuration; a file over a limit is an error. A
+syntax error names the line and column, not the text. Details in [configs/ct.hcl](configs/ct.hcl).
 
 See [configs/ct.hcl](configs/ct.hcl) (CTs) and [configs/vm.hcl](configs/vm.hcl) (VMs) for documentation of all
 available options. Read them carefully.

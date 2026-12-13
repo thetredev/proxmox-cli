@@ -23,6 +23,10 @@
 ##   others are added; firewall `rule`s and ipset `entry`s of the included files come first, the
 ##   file's own after. Includes may nest (a loop is an error). An included file may be incomplete:
 ##   only the merged result is checked. `includes` is only allowed at the top of a file.
+##   An include is relative to the file that names it, or absolute (`includes = ["/etc/pve/shared.hcl"]`);
+##   nothing else is searched. The files are limited: a
+##   file is at most 1 MiB and has at most 10,000 list items and map entries, includes nest at most
+##   16 levels and at most 64 files are read.
 ##
 ## General rules
 ##   * The file is the whole truth about an EXISTING VM: what it does not set is reset to the
