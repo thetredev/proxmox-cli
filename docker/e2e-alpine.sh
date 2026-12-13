@@ -32,7 +32,7 @@ if [ -e /dev/kvm ]; then
 fi
 
 # /dev/null over /src/.env below: the tool lets a .env win over the -e values, and its key path does not exist here
-${docker_bin} --rm $kvm_options \
+${docker_bin} run --rm $kvm_options \
   -e UV_LINK_MODE=copy \
   -e UV_PROJECT_ENVIRONMENT=/opt/venv \
   -e PROXMOX_E2E_TOKEN_VALUE=$(get_env_value 'PROXMOX_E2E_TOKEN_VALUE') \
