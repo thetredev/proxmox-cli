@@ -144,3 +144,9 @@ def _signature(key: bytes, payload: bytes | memoryview) -> bytes
 ```python
 def _verify(payload: memoryview, signature: bytes, key: bytes | None) -> None
 ```
+
+### `_remove_quietly`
+
+```python
+def _remove_quietly(path: str) -> None
+```

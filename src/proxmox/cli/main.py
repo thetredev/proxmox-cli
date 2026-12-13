@@ -5,6 +5,8 @@ Exit status: 0 success, 1 a failure the user can act on (``error: ...``), 2 an i
 SIGHUP ended it (``proxmox.interrupts``).
 """
 
+import contextlib
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,6 +21,7 @@ from proxmox.config import ConfigError
 from proxmox.interrupts import Terminated, exit_status, termination_signals_as_interrupts
 from proxmox.plan import PlanError
 from proxmox.planfile import PlanFileError
+from proxmox.pve import UnknownOutcome
 from proxmox.report import Reporter, configure_logging, sanitize
 from proxmox.ssh import ShellError
 from proxmox.tasks import ApplyError
@@ -41,6 +44,7 @@ def user_errors() -> tuple[type[Exception], ...]:
         AuthenticationError,
         ResourceException,
         requests.RequestException,
+        UnknownOutcome,
     )
 
 
@@ -63,8 +67,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt as exc:
         _error(f"terminated by {exc.name}" if isinstance(exc, Terminated) else "interrupted")
         return exit_status(exc)
+    except BrokenPipeError:
+        # the reader went away (`proxmox ct show ID | head`): there is nothing to report, and the flush at exit
+        # must not fail again on the same pipe
+        with contextlib.suppress(OSError, ValueError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_ERROR
     except user_errors() as exc:
         _report(exc, options)
+        return EXIT_ERROR
+    except OSError as exc:  # a file that cannot be read or written: the user can fix it, so it is not a bug
+        if options.debug:
+            raise
+        _error(f"{exc.filename}: {exc.strerror}" if exc.filename else str(exc.strerror or exc))
         return EXIT_ERROR
     except Exception as exc:
         if options.debug:

@@ -435,6 +435,36 @@ def test_a_failed_write_leaves_nothing_behind(tmp_path: Path, monkeypatch: pytes
     assert list(folder.iterdir()) == []
 
 
+def test_an_interrupt_while_writing_leaves_no_plan_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def interrupted_replace(source, target):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", interrupted_replace)
+    folder = tmp_path / "plans"
+    folder.mkdir()
+
+    with pytest.raises(KeyboardInterrupt):
+        write_plan(sample_plans()[0], folder / "plan.bin", KEY)
+
+    assert list(folder.iterdir()) == []
+
+
+def test_a_failure_to_remove_the_temporary_file_does_not_hide_the_write_error(tmp_path: Path, monkeypatch):
+    def broken_replace(source, target):
+        raise OSError(28, "No space left on device")
+
+    def stuck_unlink(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(os, "replace", broken_replace)
+    monkeypatch.setattr(os, "unlink", stuck_unlink)
+    folder = tmp_path / "plans"
+    folder.mkdir()
+
+    with pytest.raises(PlanFileError, match="No space left on device"):
+        write_plan(sample_plans()[0], folder / "plan.bin", KEY)
+
+
 def test_reading_a_missing_file_fails(tmp_path: Path):
     with pytest.raises(PlanFileError, match="cannot read diff file"):
         read_plan(tmp_path / "missing.bin", KEY)

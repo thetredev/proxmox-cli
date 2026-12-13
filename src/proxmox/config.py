@@ -31,6 +31,9 @@ ENV_SSL_FINGERPRINT = "PROXMOX_SSL_FINGERPRINT"
 ENV_SSH_PUBKEY = "PROXMOX_SSH_PUBKEY"
 ENV_SSH_USER = "PROXMOX_SSH_USER"
 ENV_SSH_PORT = "PROXMOX_SSH_PORT"
+ENV_API_TIMEOUT = "PROXMOX_API_TIMEOUT"
+DEFAULT_API_TIMEOUT = 60.0  # seconds a read of the node may take (the connect timeout is fixed, see pve.py)
+MAX_API_TIMEOUT = 3600.0
 
 TLS_ENV_VARS = (ENV_VERIFY_SSL, ENV_CA_BUNDLE, ENV_SSL_FINGERPRINT)  # how the node's certificate is checked
 REQUIRED_ENV_VARS = (ENV_HOST, ENV_USER, ENV_TOKEN_NAME, ENV_TOKEN_VALUE)
@@ -91,6 +94,7 @@ class PveConfig:
     verify_ssl: bool = True
     ca_bundle: Path | None = None  # verify the node's certificate against this CA (PEM)
     ssl_fingerprint: str | None = None  # the SHA-256 of the node's certificate, lower-case hex without colons
+    read_timeout: float = DEFAULT_API_TIMEOUT  # seconds the node may take to answer one call (PROXMOX_API_TIMEOUT)
 
     @property
     def verify(self) -> bool | str:
@@ -106,7 +110,8 @@ class PveConfig:
         """Build the configuration from environment variables and an optional .env file.
 
         Required: PROXMOX_HOST, PROXMOX_USER, PROXMOX_TOKEN_NAME, PROXMOX_TOKEN_VALUE.
-        Optional: PROXMOX_VERIFY_SSL, PROXMOX_CA_BUNDLE (a PEM file), PROXMOX_SSL_FINGERPRINT (the SHA-256 of
+        Optional: PROXMOX_API_TIMEOUT (seconds a call may take to answer, default 60), PROXMOX_VERIFY_SSL,
+        PROXMOX_CA_BUNDLE (a PEM file), PROXMOX_SSL_FINGERPRINT (the SHA-256 of
         the node's certificate, colons optional). Without PROXMOX_VERIFY_SSL the chain is checked, unless only a
         fingerprint is given: the fingerprint is then the check. Given both a CA bundle and a fingerprint, both
         are checked.
@@ -160,7 +165,21 @@ class PveConfig:
             verify_ssl=verify_ssl,
             ca_bundle=ca_bundle,
             ssl_fingerprint=fingerprint,
+            read_timeout=_api_timeout(env.get(ENV_API_TIMEOUT)),
         )
+
+
+def _api_timeout(value: str | None) -> float:
+    """PROXMOX_API_TIMEOUT in seconds: the default when unset; a number from 1 to 3600."""
+    if not value:
+        return DEFAULT_API_TIMEOUT
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0.0
+    if not 0 < seconds <= MAX_API_TIMEOUT:
+        raise ConfigError(f"{ENV_API_TIMEOUT} must be a number of seconds from 1 to {MAX_API_TIMEOUT:g}, got {value!r}")
+    return seconds
 
 
 def _require_same_origin(env: Environment, first: str, second: str, *, what: str = "") -> None:

@@ -462,3 +462,14 @@ def test_settings_read_the_api_login_at_once_and_the_ssh_login_when_needed(tmp_p
 
 def test_settings_without_an_ssh_login(tmp_path):
     assert Settings.from_env(VALID_ENV).ssh is None
+
+
+def test_the_api_read_timeout_defaults_to_a_minute_and_can_be_set():
+    assert PveConfig.from_env(VALID_ENV).read_timeout == 60.0
+    assert PveConfig.from_env({**VALID_ENV, "PROXMOX_API_TIMEOUT": "15.5"}).read_timeout == 15.5
+
+
+@pytest.mark.parametrize("value", ["soon", "0", "-3", "3601", "nan"])
+def test_an_api_read_timeout_that_is_not_a_number_of_seconds_is_refused(value):
+    with pytest.raises(ConfigError, match="PROXMOX_API_TIMEOUT must be a number of seconds from 1 to 3600"):
+        PveConfig.from_env({**VALID_ENV, "PROXMOX_API_TIMEOUT": value})

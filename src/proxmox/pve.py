@@ -11,13 +11,22 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
-lazy from proxmoxer import ProxmoxAPI
+lazy import requests
+lazy from proxmoxer import ProxmoxAPI, ResourceException
 lazy from requests.adapters import DEFAULT_POOLSIZE, HTTPAdapter
 
 from proxmox.config import ConfigError, PveConfig
 from proxmox.report import redact
 
 log = logging.getLogger(__name__)
+
+CONNECT_TIMEOUT = 10.0  # seconds to connect to the node; the read timeout is the configured one (PROXMOX_API_TIMEOUT)
+GET_ATTEMPTS = 3  # a read that fails for a moment (no answer, a server error) is tried this many times in all
+GET_PAUSE = 1.0  # seconds before the second try of a read; the pause doubles for each further try
+
+
+class UnknownOutcome(Exception):
+    """A change was sent to the node, but no answer came: it may or may not have taken effect."""
 
 
 class Resource(Protocol):
@@ -49,15 +58,20 @@ class Api(Protocol):
 
 
 class LoggedApi:
-    """An API client whose calls are logged (method, path, parameters without secrets, time)."""
+    """An API client whose calls are logged (method, path, parameters without secrets, time).
 
-    def __init__(self, client: Any) -> None:
-        """Wrap the proxmoxer ``client``."""
+    Reads that fail for a moment are tried again (``GET_ATTEMPTS``, ``sleep`` between the tries); a change that
+    got no answer raises ``UnknownOutcome``, which is never repeated here.
+    """
+
+    def __init__(self, client: Any, *, sleep: Callable[[float], None] = time.sleep) -> None:
+        """Wrap the proxmoxer ``client``; ``sleep`` is the pause between the tries of a read."""
         self._client = client
+        self._sleep = sleep
 
     def __call__(self, path: str) -> LoggedResource:
         """The resource at ``path``, with its calls logged."""
-        return LoggedResource(self._client(path), path)
+        return LoggedResource(self._client(path), path, sleep=self._sleep)
 
     def __getattr__(self, name: str) -> Any:  # client.version, ... as proxmoxer has them
         """Anything else is the wrapped client's."""
@@ -67,26 +81,47 @@ class LoggedApi:
 class LoggedResource:
     """A resource whose calls are written to the debug log."""
 
-    def __init__(self, resource: Any, path: str) -> None:
+    def __init__(self, resource: Any, path: str, *, sleep: Callable[[float], None] = time.sleep) -> None:
         """Wrap ``resource``, which lives at ``path``."""
         self._resource = resource
         self._path = path
+        self._sleep = sleep
 
     def get(self, **params: Any) -> Any:
-        """GET, logged."""
-        return self._call("GET", self._resource.get, params)
+        """GET, logged; tried again while it fails transiently (see ``is_transient``)."""
+        pause, attempt = GET_PAUSE, 1
+        while True:
+            try:
+                return self._call("GET", self._resource.get, params)
+            except Exception as exc:
+                if attempt >= GET_ATTEMPTS or not is_transient(exc):
+                    raise
+                log.info("reading %s failed (try %d of %d): %s", self._path, attempt, GET_ATTEMPTS, exc)
+                self._sleep(pause)
+                pause, attempt = pause * 2, attempt + 1
 
     def post(self, **params: Any) -> Any:
         """POST, logged."""
-        return self._call("POST", self._resource.post, params)
+        return self._change("POST", self._resource.post, params)
 
     def put(self, **params: Any) -> Any:
         """PUT, logged."""
-        return self._call("PUT", self._resource.put, params)
+        return self._change("PUT", self._resource.put, params)
 
     def delete(self, **params: Any) -> Any:
         """DELETE, logged."""
-        return self._call("DELETE", self._resource.delete, params)
+        return self._change("DELETE", self._resource.delete, params)
+
+    def _change(self, method: str, call: Callable[..., Any], params: Mapping[str, Any]) -> Any:
+        try:
+            return self._call(method, call, params)
+        except Exception as exc:
+            if not _no_answer(exc):
+                raise
+            raise UnknownOutcome(
+                f"{method} {self._path} got no answer ({type(exc).__name__}): it may or may not have taken effect; "
+                "check the state of the guest before repeating the command"
+            ) from exc
 
     def _call(self, method: str, call: Callable[..., Any], params: Mapping[str, Any]) -> Any:
         started = time.monotonic()
@@ -98,6 +133,18 @@ class LoggedResource:
             raise
         log.debug("api %s %s %s (%.2f s)", method, self._path, redact(dict(params)), _since(started))
         return result
+
+
+def is_transient(exc: Exception) -> bool:
+    """Whether a failed call may work if it is tried again: no answer, or a server error (not a refusal)."""
+    if isinstance(exc, ResourceException):
+        return exc.status_code >= 500
+    return _no_answer(exc)
+
+
+def _no_answer(exc: Exception) -> bool:
+    """A transport failure (no connection, a timeout, a broken connection), not an answer from the node."""
+    return isinstance(exc, requests.RequestException)
 
 
 def _since(started: float) -> float:
@@ -112,6 +159,7 @@ def create_client(config: PveConfig) -> LoggedApi:
         token_name=config.token_name,
         token_value=config.token_value,
         verify_ssl=config.verify,  # a bool, or the path of a CA bundle (passed on to requests)
+        timeout=(CONNECT_TIMEOUT, config.read_timeout),  # requests takes (connect, read); proxmoxer's default is 5
     )
     if config.ssl_fingerprint is not None:
         _pin_fingerprint(api, config.ssl_fingerprint)

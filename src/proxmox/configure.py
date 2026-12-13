@@ -566,6 +566,9 @@ def wait_until_online(
 # --- inventory ---------------------------------------------------------------------------
 
 
+INVENTORY_TIMEOUT = 60  # seconds the probe may take to read the inventory (a file that hangs is an error)
+
+
 def inventory_has_hosts(infra: Path, *, run: Callable[..., Any] = subprocess.run) -> bool:
     """Whether ``<infra>/inventories/host.py`` exists and defines at least one host.
 
@@ -575,13 +578,17 @@ def inventory_has_hosts(infra: Path, *, run: Callable[..., Any] = subprocess.run
     path = infra / INVENTORY_FILE
     if not path.is_file():
         return False
-    result = run(
-        [sys.executable, "-I", "-c", INVENTORY_PROBE, str(path.resolve())],
-        cwd=infra,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = run(
+            [sys.executable, "-I", "-c", INVENTORY_PROBE, str(path.resolve())],
+            cwd=infra,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=INVENTORY_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ConfigError(f"the inventory {path} did not finish reading within {INVENTORY_TIMEOUT:g} seconds") from exc
     if result.returncode != 0:
         lines = (result.stderr or "").strip().splitlines()
         reason = lines[-1] if lines else f"exit status {result.returncode}"

@@ -11,6 +11,7 @@ from proxmoxer import ResourceException
 
 from fake_pve import FakeApi
 from proxmox import tasks
+from proxmox.pve import UnknownOutcome
 from proxmox.tasks import MAX_LOCK_RETRIES, ApplyError, Timing, run_task
 
 CONFIG = "nodes/pve/lxc/100/config"
@@ -148,3 +149,10 @@ def test_the_pauses_between_looks_are_short_first_and_then_double_up_to_the_long
     assert pauses[8:24] == [0.5] * 16
     assert pauses[24:] == [1.0, 2.0, 2.0, 2.0]
     assert list(itertools.islice(Timing(poll_interval=0.1).intervals(), 3)) == [0.1, 0.1, 0.1]  # capped
+
+
+def test_a_change_without_an_answer_fails_the_task_with_the_outcome_unknown():
+    api = FakeApi({"POST nodes/pve/lxc/100/status/start": UnknownOutcome("POST x got no answer")})
+
+    with pytest.raises(ApplyError, match="booting CT 100 failed: POST x got no answer"):
+        run_task(api, "POST", "nodes/pve/lxc/100/status/start", failure="booting CT 100 failed", timing=Timing())

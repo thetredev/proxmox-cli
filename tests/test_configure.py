@@ -20,6 +20,7 @@ from proxmox.configure import (
     INTERNET_HOST,
     INVENTORY_FILE,
     INVENTORY_PROBE,
+    INVENTORY_TIMEOUT,
     PING_TIMEOUT,
     STRIPPED_ENV,
     VIA_PCT,
@@ -1860,3 +1861,14 @@ def test_an_ssh_login_does_not_check_the_node():
 
     assert target.address == "192.168.0.10"
     assert checked == []
+
+
+def test_an_inventory_that_hangs_is_an_error_and_the_probe_has_a_timeout(infra):
+    write_inventory(infra, "hosts = []\n")
+
+    def hangs(argv, **kwargs):
+        assert kwargs["timeout"] == INVENTORY_TIMEOUT
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    with pytest.raises(ConfigError, match="did not finish reading within 60 seconds"):
+        inventory_has_hosts(infra, run=hangs)

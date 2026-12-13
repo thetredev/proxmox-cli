@@ -146,3 +146,59 @@ def test_a_missing_pyinfra_requirement_is_an_error(monkeypatch):
     monkeypatch.setattr("proxmox.scaffold.requires", lambda name: ["requests>=2", "pyinfra-extra>=1"])
     with pytest.raises(ConfigError, match="pyinfra requirement"):
         pyinfra_requirement()
+
+
+# --- files are created exclusively, and a failure leaves nothing behind ------------------
+
+
+def test_a_dangling_symlink_where_the_file_goes_is_an_error_and_nothing_is_written_through_it(tmp_path):
+    target = tmp_path / "elsewhere.hcl"
+    (tmp_path / "web.hcl").symlink_to(target)
+
+    with pytest.raises(ConfigError, match="already exists"):
+        scaffold_ct("web", tmp_path)
+
+    assert not target.exists()
+
+
+def test_a_scaffold_into_a_missing_directory_is_a_config_error(tmp_path):
+    with pytest.raises(ConfigError, match=r"cannot write .*web.hcl: No such file or directory"):
+        scaffold_vm("web", tmp_path / "missing")
+
+
+def test_a_deploy_file_that_cannot_be_made_takes_the_config_back(tmp_path):
+    (tmp_path / "infra").write_text("a file, not a directory\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="cannot create"):
+        scaffold_ct("web", tmp_path)
+
+    assert not (tmp_path / "web.hcl").exists()  # a retry does not say "already exists"
+
+
+def test_a_file_that_is_not_made_is_not_taken_back(tmp_path):
+    (tmp_path / "web.hcl").write_text("mine\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="already exists"):
+        scaffold_ct("web", tmp_path)
+
+    assert (tmp_path / "web.hcl").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_an_existing_deploy_file_is_kept_and_reported(tmp_path):
+    (tmp_path / "infra").mkdir()
+    (tmp_path / "infra" / "deploy.py").write_text("mine\n", encoding="utf-8")
+
+    created = scaffold_ct("web", tmp_path)
+
+    assert created[1].kept
+    assert (tmp_path / "infra" / "deploy.py").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_create_file_refuses_what_is_there_and_reports_a_write_that_fails(tmp_path):
+    from proxmox.scaffold import create_file
+
+    assert create_file(tmp_path / "a.txt", "one\n") is True
+    assert create_file(tmp_path / "a.txt", "two\n") is False
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "one\n"
+    with pytest.raises(ConfigError, match="cannot write"):
+        create_file(tmp_path / "missing" / "b.txt", "x")

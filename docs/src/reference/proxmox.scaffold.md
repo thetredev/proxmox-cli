@@ -44,6 +44,16 @@ A file `init` wrote or kept.
 - `path: Path`
 - `kept: bool`
 
+### `create_file`
+
+```python
+def create_file(path: Path, text: str) -> bool
+```
+
+Create `path` with `text`, never over anything that is there (a symlink too: nothing is written through
+it). False if something is there already. ConfigError if the file cannot be written, and then no part of it
+stays.
+
 ### `scaffold_vm`
 
 ```python
@@ -60,4 +70,5 @@ def scaffold_ct(name: str, directory: Path) -> list[Created]
 
 Write `<directory>/<name>.hcl` and `<directory>/infra/deploy.py`; the files, in that order.
 
-Raises ConfigError for an invalid name or an existing `<name>.hcl`.
+Raises ConfigError for an invalid name or an existing `<name>.hcl`. If a file cannot be written, the files
+this call made are removed again, so a retry does not find the ones of this call.

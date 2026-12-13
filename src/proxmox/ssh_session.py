@@ -21,6 +21,7 @@ from proxmox.report import Output
 from proxmox.ssh import CONNECT_TIMEOUT, DEFAULT_TIMEOUT, READ_INTERVAL, ShellError
 
 _CHUNK = 32768
+KEEPALIVE_INTERVAL = 30  # seconds of silence before a keepalive packet is sent on the connection (see _connect)
 
 
 def _real_sleep(seconds: float) -> None:
@@ -80,6 +81,12 @@ class PublicKeySession(SshParamikoSession):
                     timeout=self.timeout,
                     port=self.port,
                 )
+                transport = client.get_transport()
+                if transport is None:
+                    raise ShellError(f"the connection to {self.host} was lost right after the login")
+                # A keepalive packet on an idle connection: a path that has died gets noticed by the TCP stack, which
+                # closes the connection (see ``_collect``). Paramiko does not check the replies itself.
+                transport.set_keepalive(KEEPALIVE_INTERVAL)
             except paramiko.BadAuthenticationType as exc:  # the host key was accepted before this
                 offered = ", ".join(exc.allowed_types) or "nothing"
                 raise ShellError(
@@ -96,6 +103,10 @@ class PublicKeySession(SshParamikoSession):
 
     def _agent_key(self, agent: paramiko.Agent) -> paramiko.AgentKey:
         return find_agent_key(agent, self.public_key_file)
+
+    def close(self) -> None:
+        """Close the connection (the process ends it anyway; a library user that opens many sessions should)."""
+        self.ssh_client.close()
 
     def run(
         self,
@@ -124,7 +135,7 @@ class PublicKeySession(SshParamikoSession):
             if stdin:
                 channel.sendall(stdin)
             channel.shutdown_write()
-            return _collect(channel, command, timeout, on_output, sleep, monotonic)
+            return _collect(channel, command, timeout, on_output, sleep, monotonic, alive=transport.is_active)
         finally:
             channel.close()
 
@@ -136,8 +147,14 @@ def _collect(
     on_output: Output | None,
     sleep: Callable[[float], None],
     monotonic: Callable[[], float],
+    *,
+    alive: Callable[[], bool],
 ) -> tuple[str, str, int]:
-    """Read both streams of ``channel`` until the command has exited and everything is read."""
+    """Read both streams of ``channel`` until the command has exited and everything is read.
+
+    ``alive`` tells whether the connection is still up: when it is not, the command is abandoned at once (it may
+    still run on the node), not at the deadline.
+    """
     streams = {"stdout": _Stream(on_output), "stderr": _Stream(on_output)}
     deadline = None if timeout is None else monotonic() + timeout
     while True:
@@ -153,6 +170,8 @@ def _collect(
             busy = True
         if exited and not busy:
             break
+        if not alive():
+            raise ShellError(f"the connection to the node was lost while {_short(command)} ran; it may still run")
         if deadline is not None and monotonic() >= deadline:
             raise ShellError(f"{_short(command)} did not finish within {timeout:g} seconds; it was abandoned")
         if not busy:

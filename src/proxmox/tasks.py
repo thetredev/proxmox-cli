@@ -18,7 +18,7 @@ lazy import requests
 lazy from proxmoxer import ResourceException
 
 from proxmox.ct_state import Guest, GuestKind
-from proxmox.pve import Api
+from proxmox.pve import Api, UnknownOutcome, is_transient
 from proxmox.report import sanitize
 
 log = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def real_sleep(seconds: float) -> None:
 def api_errors() -> tuple[type[Exception], ...]:
     """What a failed API call raises. A function, not a tuple, so that proxmoxer and requests are
     only imported once an error is matched (an ``except`` clause evaluates it only then)."""
-    return (ResourceException, requests.RequestException)
+    return (ResourceException, requests.RequestException, UnknownOutcome)
 
 
 class ApplyError(Exception):
@@ -53,13 +53,6 @@ class ApplyError(Exception):
 
 class TaskUnfinished(ApplyError):
     """The task's end was not seen (it did not finish in time, or its state could not be read): it may still run."""
-
-
-def is_transient(exc: Exception) -> bool:
-    """Whether a failed API call may work if it is tried again: no answer, or a server error (not a refusal)."""
-    if isinstance(exc, ResourceException):
-        return exc.status_code >= 500
-    return isinstance(exc, requests.RequestException)
 
 
 @dataclass(frozen=True, slots=True)

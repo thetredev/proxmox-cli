@@ -26,6 +26,9 @@ the token of the environment to a host of its own choosing.
 - `ENV_SSH_PUBKEY`
 - `ENV_SSH_USER`
 - `ENV_SSH_PORT`
+- `ENV_API_TIMEOUT`
+- `DEFAULT_API_TIMEOUT`
+- `MAX_API_TIMEOUT`
 - `TLS_ENV_VARS`
 - `REQUIRED_ENV_VARS`
 
@@ -100,6 +103,7 @@ API token credentials for a single Proxmox VE node.
 - `verify_ssl: bool`
 - `ca_bundle: Path | None`
 - `ssl_fingerprint: str | None`
+- `read_timeout: float`
 
 #### `verify`
 
@@ -120,7 +124,8 @@ def from_env(cls, environ: Mapping[str, str] | None=None, env_file: Path | None=
 Build the configuration from environment variables and an optional .env file.
 
 Required: PROXMOX_HOST, PROXMOX_USER, PROXMOX_TOKEN_NAME, PROXMOX_TOKEN_VALUE.
-Optional: PROXMOX_VERIFY_SSL, PROXMOX_CA_BUNDLE (a PEM file), PROXMOX_SSL_FINGERPRINT (the SHA-256 of
+Optional: PROXMOX_API_TIMEOUT (seconds a call may take to answer, default 60), PROXMOX_VERIFY_SSL,
+PROXMOX_CA_BUNDLE (a PEM file), PROXMOX_SSL_FINGERPRINT (the SHA-256 of
 the node's certificate, colons optional). Without PROXMOX_VERIFY_SSL the chain is checked, unless only a
 fingerprint is given: the fingerprint is then the check. Given both a CA bundle and a fingerprint, both
 are checked.
@@ -228,6 +233,14 @@ def ssh(self) -> SshConfig | None
 The SSH login settings, or None if no SSH key is configured.
 
 ## Internal
+
+### `_api_timeout`
+
+```python
+def _api_timeout(value: str | None) -> float
+```
+
+PROXMOX_API_TIMEOUT in seconds: the default when unset; a number from 1 to 3600.
 
 ### `_require_same_origin`
 

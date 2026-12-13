@@ -14,8 +14,19 @@ at debug level (`-v`), with secrets hidden.
 ## Constants
 
 - `log`
+- `CONNECT_TIMEOUT`
+- `GET_ATTEMPTS`
+- `GET_PAUSE`
 
 ## Public
+
+### class `UnknownOutcome`
+
+```python
+class UnknownOutcome(Exception)
+```
+
+A change was sent to the node, but no answer came: it may or may not have taken effect.
 
 ### class `Resource`
 
@@ -81,13 +92,16 @@ class LoggedApi
 
 An API client whose calls are logged (method, path, parameters without secrets, time).
 
+Reads that fail for a moment are tried again (`GET_ATTEMPTS`, `sleep` between the tries); a change that
+got no answer raises `UnknownOutcome`, which is never repeated here.
+
 #### `__init__`
 
 ```python
-def __init__(self, client: Any) -> None
+def __init__(self, client: Any, *, sleep: Callable[[float], None]=time.sleep) -> None
 ```
 
-Wrap the proxmoxer `client`.
+Wrap the proxmoxer `client`; `sleep` is the pause between the tries of a read.
 
 #### `__call__`
 
@@ -116,7 +130,7 @@ A resource whose calls are written to the debug log.
 #### `__init__`
 
 ```python
-def __init__(self, resource: Any, path: str) -> None
+def __init__(self, resource: Any, path: str, *, sleep: Callable[[float], None]=time.sleep) -> None
 ```
 
 Wrap `resource`, which lives at `path`.
@@ -127,7 +141,7 @@ Wrap `resource`, which lives at `path`.
 def get(self, **params: Any) -> Any
 ```
 
-GET, logged.
+GET, logged; tried again while it fails transiently (see `is_transient`).
 
 #### `post`
 
@@ -153,11 +167,25 @@ def delete(self, **params: Any) -> Any
 
 DELETE, logged.
 
+#### `_change`
+
+```python
+def _change(self, method: str, call: Callable[..., Any], params: Mapping[str, Any]) -> Any
+```
+
 #### `_call`
 
 ```python
 def _call(self, method: str, call: Callable[..., Any], params: Mapping[str, Any]) -> Any
 ```
+
+### `is_transient`
+
+```python
+def is_transient(exc: Exception) -> bool
+```
+
+Whether a failed call may work if it is tried again: no answer, or a server error (not a refusal).
 
 ### `create_client`
 
@@ -176,6 +204,14 @@ def get_version(client: Any) -> str
 Return the running Proxmox VE version, e.g. `"8.2.4"`.
 
 ## Internal
+
+### `_no_answer`
+
+```python
+def _no_answer(exc: Exception) -> bool
+```
+
+A transport failure (no connection, a timeout, a broken connection), not an answer from the node.
 
 ### `_since`
 

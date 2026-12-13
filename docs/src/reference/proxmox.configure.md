@@ -29,6 +29,7 @@ gevent on import, which would affect proxmoxer, requests and paramiko in this pr
 - `EXIT_TIMED_OUT`
 - `Runner`
 - `Progress`
+- `INVENTORY_TIMEOUT`
 - `LOOK_FOR_KEYS`
 - `TEXT_DATA`
 

@@ -226,8 +226,16 @@ def write_plan(plan: Plan, path: Path, key: bytes) -> None:
             handle.write(data)
         os.replace(temporary, path)
     except OSError as exc:
-        os.unlink(temporary)
+        _remove_quietly(temporary)  # the plan is in it: it does not stay, and this error is the one shown
         raise PlanFileError(f"cannot write diff file {path}: {exc.strerror or exc}") from exc
+    except BaseException:  # an interrupt (Ctrl-C, SIGTERM) must not leave the plan behind either
+        _remove_quietly(temporary)
+        raise
+
+
+def _remove_quietly(path: str) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(path)
 
 
 def read_plan(path: Path, key: bytes | None, *, trust: bool = False, kind: str = KIND_CT) -> Plan:

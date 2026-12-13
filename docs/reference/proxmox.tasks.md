@@ -61,14 +61,6 @@ class TaskUnfinished(ApplyError)
 
 The task's end was not seen (it did not finish in time, or its state could not be read): it may still run.
 
-### `is_transient`
-
-```python
-def is_transient(exc: Exception) -> bool
-```
-
-Whether a failed API call may work if it is tried again: no answer, or a server error (not a refusal).
-
 ### class `Timing`
 
 ```python

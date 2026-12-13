@@ -291,7 +291,8 @@ the progress; use `2>&1`.
 
 The short options combine: `-fy`, `-yf`, `-fv`.
 
-Exit status: 0 success, 1 an error (`error: ...`), 2 an internal error (a bug: `internal error: ...`;
+Exit status: 0 success, 1 an error (`error: ...`; a file that cannot be read or written is named in it, and a
+closed pipe such as `proxmox ct show ID | head` exits 1 quietly), 2 an internal error (a bug: `internal error: ...`;
 `--debug` shows the details) or a usage error, 130 interrupted (Ctrl-C; an interrupted apply says
 which steps ran). SIGTERM and SIGHUP (a cancelled CI job, a closed terminal) are handled like Ctrl-C,
 so the same cleanup runs and nothing is left mounted; the status is 143 for SIGTERM, 129 for SIGHUP.
@@ -749,7 +750,8 @@ an error, as for `ct apply`.
 
 `ct exec` runs a command in a running CT, and `ct console` (an alias) opens a shell in it. The
 terminal is handed to `ssh`, so shells, `top` and editors work as in any SSH session; the exit status is
-the command's. Everything after `--` is the command.
+the command's, so 1, 2 or 130 may come from the command rather than from the tool. Everything after `--` is the
+command.
 
 ```
 proxmox ct exec 100 -- ls -l /etc       # by ID
@@ -1072,6 +1074,7 @@ proxmoxer's `ssh_paramiko` session:
 | `PROXMOX_SSH_PUBKEY` | Path to your public SSH key file. The matching private key must be in your SSH agent. Optional: without it the `lxc` block of an existing CT is left out of the comparison (the plan shows `[unchecked] lxc`). Needed to create a CT with raw rules or devices, and to change them. |
 | `PROXMOX_SSH_USER` | SSH user, default `root`. |
 | `PROXMOX_SSH_PORT` | SSH port, default `22`. |
+| `PROXMOX_API_TIMEOUT` | Seconds the node may take to answer one API call, from 1 to 3600, default `60`. |
 
 The node's host key must be in `~/.ssh/known_hosts`; unknown hosts are refused. Both kinds of
 change only take effect after a reboot of a running CT; the output of `proxmox ct plan <config file>` notes
@@ -1164,6 +1167,8 @@ guest is on another node. Use the `PROXMOX_HOST` of that node.
 
 ### Data passed to the deploy
 
+The inventory probe gives up after 60 seconds (an inventory that hangs is an error). The deploy itself has
+no time limit: a hanging step waits until you stop it (Ctrl-C), which is what an interactive deploy needs.
 The command is `python -m pyinfra <inventory> deploy.py --data pve_vmid=<id> --data pve_node=<node>
 --data pve_hostname=<name> --data pve_address=<address> [--data ssh_*=...] <pyinfra args>`, so a
 deploy can use:
@@ -1194,9 +1199,16 @@ API and SSH clients. The `@pve_lxc` connector (`proxmox.pyinfra_connector`, regi
 
 What the tool does and does not promise, in one place:
 
-- **API calls**: each call to the Proxmox API waits at most 5 seconds (proxmoxer's default; there is no
-  setting for it). A task a call starts is then polled until it stops, and a failed look at a task is
-  repeated a few times before the apply gives up. The error says the task may still be running on the node.
+- **API calls**: a call to the Proxmox API waits at most `PROXMOX_API_TIMEOUT` seconds for the node's answer
+  (default 60; the connection is given 10 seconds). A read (GET) that fails for a moment, with no answer or a
+  server error, is tried up to three times, with a pause of one and then two seconds. A change (POST, PUT,
+  DELETE) is never repeated: if it gets no answer, the error says it may or may not have taken effect, and to
+  check the guest before repeating the command. A task a call starts is then polled until it stops, and a
+  failed look at a task is repeated a few times before the apply gives up. The error says the task may still
+  be running on the node.
+- **SSH connections**: a keepalive packet is sent after 30 seconds of silence. A connection that is lost while
+  a command runs ends that command at once with an error (the command may still run on the node), instead of
+  waiting for its timeout.
 - **Guest locks**: a call refused because Proxmox holds a lock on the guest (a backup, a snapshot) is repeated
   for up to 600 seconds (`tasks.DEFAULT_LOCK_TIMEOUT`), then fails with the name of the lock holder. A raw `lxc`
   write over SSH is not repeated: it is refused at once while the config has a `lock:` line, and the error

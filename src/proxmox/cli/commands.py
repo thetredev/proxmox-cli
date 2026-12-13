@@ -61,7 +61,7 @@ from proxmox.power import SHUTDOWN, START, STOP, power_ct, stop_ct
 from proxmox.pve import create_client, get_version
 from proxmox.remote import run_in_ct
 from proxmox.report import Reporter, hide_secrets, sanitize, use_color
-from proxmox.scaffold import scaffold_ct, scaffold_vm
+from proxmox.scaffold import create_file, scaffold_ct, scaffold_vm
 from proxmox.selection import Selection
 from proxmox.selfcheck import check_setup, lab_facts, openssh_probe, sshd_journal
 from proxmox.snapshot import SnapshotOptions, Snapshots, describe, snapshot_detail
@@ -310,9 +310,8 @@ def run_import(args: argparse.Namespace, reporter: Reporter) -> int:
     command = GuestKind(guest.kind).command
     name = guest.name if guest.name and _FILE_SAFE_NAME.fullmatch(guest.name) else f"{command}-{guest.vmid}"
     path = args.output if args.output is not None else Path(f"{name}.hcl")
-    if path.exists():
+    if not create_file(path, rendered.text):
         raise ConfigError(f"{path} already exists and is not overwritten; choose another file with --output")
-    path.write_text(rendered.text, encoding="utf-8")
     reporter(
         f"Wrote {path} from {guest.label}. Check it with `proxmox {command} validate` and `proxmox {command} plan`."
     )

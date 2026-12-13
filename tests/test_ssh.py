@@ -130,14 +130,19 @@ class FakeSshClient:
     reply = (b"ok\n", b"", 0)
     channel: FakeChannel | None = None  # used instead of one made from `reply`
     closed_transport = False
+    transport_dead = False  # the connection was lost (the transport is no longer active)
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple, dict]] = []
         self.channels: list[FakeChannel] = []
+        self.keepalive_interval: float | None = None
         type(self).instances.append(self)
 
     def load_system_host_keys(self):
         self.calls.append(("load_system_host_keys", (), {}))
+
+    def close(self):
+        self.calls.append(("close", (), {}))
 
     def set_missing_host_key_policy(self, policy):
         self.calls.append(("policy", (policy,), {}))
@@ -150,7 +155,13 @@ class FakeSshClient:
         self.calls.append(("connect", args, kwargs))
 
     def get_transport(self):
-        return None if self.closed_transport else SimpleNamespace(open_session=self._open)
+        if self.closed_transport:
+            return None
+        return SimpleNamespace(
+            open_session=self._open,
+            set_keepalive=lambda interval: setattr(self, "keepalive_interval", interval),
+            is_active=lambda: not FakeSshClient.transport_dead,
+        )
 
     def _open(self):
         channel = self.channel or FakeChannel(*self.reply)
@@ -165,6 +176,7 @@ def fake_paramiko(monkeypatch):
     FakeSshClient.reply = (b"ok\n", b"", 0)
     FakeSshClient.channel = None
     FakeSshClient.closed_transport = False
+    FakeSshClient.transport_dead = False
     FakeAgent.keys = [FakeAgentKey(b"another key"), FakeAgentKey(BLOB)]
     FakeAgent.closed = 0
     FakeAgent.open_now = 0
@@ -189,6 +201,7 @@ def test_the_session_logs_in_with_the_agent_key_of_the_public_key(fake_paramiko,
     assert kwargs["pkey"].asbytes() == BLOB
     assert kwargs["allow_agent"] is False and kwargs["look_for_keys"] is False
     assert FakeAgent.closed == 1
+    assert client.keepalive_interval == ssh_session.KEEPALIVE_INTERVAL  # a dead path is noticed, not waited for
 
 
 def test_a_key_that_the_agent_does_not_have_is_an_error(fake_paramiko, pubkey):
@@ -331,6 +344,10 @@ class FakeSession:
         self.options: list[dict] = []
         self.local = local  # what ``readlink /etc/pve/local`` answers: the node the login reaches
         self.lookups = 0
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
 
     def run(self, command, **options):
         if command == ["readlink", "/etc/pve/local"]:  # not a reply of the script, and not in ``commands``
@@ -888,3 +905,56 @@ def test_a_locked_config_is_reported_as_a_shell_error(ssh_config):
 
     with pytest.raises(ShellError, match=r"cannot write .*locked \(backup\) by Proxmox"):
         shell.write_ct_config("pve", 100, "old", "new")
+
+
+class SilentChannel(FakeChannel):
+    """A command that never finishes and never prints: only a lost connection ends its wait."""
+
+    def exit_status_ready(self):
+        return False
+
+
+def test_a_lost_connection_abandons_the_command_at_once(fake_paramiko, pubkey):
+    fake_paramiko.channel = SilentChannel(b"", b"", 0)
+    fake_paramiko.transport_dead = True
+    session = PublicKeySession("pve.example.invalid", "root", pubkey, 22, 7)
+
+    with pytest.raises(ShellError, match=r"the connection to the node was lost while .* ran; it may still run"):
+        session.run(["sleep", "999"], timeout=None)
+
+
+def test_a_connection_that_is_gone_right_after_the_login_is_an_error(fake_paramiko, pubkey):
+    fake_paramiko.closed_transport = True
+
+    with pytest.raises(ShellError, match="was lost right after the login"):
+        PublicKeySession("pve.example.invalid", "root", pubkey, 22, 7)
+
+
+def test_closing_a_shell_closes_its_session_once_and_the_next_command_connects_again(ssh_config):
+    session = FakeSession(("a\n", "", 0), ("b\n", "", 0))
+    connections = []
+
+    def connect(config):
+        connections.append(session)
+        return session
+
+    shell = NodeShell(ssh_config, connect)
+    shell.run(["echo", "a"])
+    shell.close()
+    shell.close()  # nothing is open the second time
+    shell.run(["echo", "b"])
+
+    assert session.closed == 1
+    assert len(connections) == 2  # the command after the close made a new connection
+
+
+def test_a_shell_that_never_connected_has_nothing_to_close(ssh_config):
+    NodeShell(ssh_config, lambda config: pytest.fail("no connection")).close()
+
+
+def test_closing_a_public_key_session_closes_the_paramiko_client(fake_paramiko, pubkey):
+    session = PublicKeySession("pve.example.invalid", "root", pubkey, 22, 7)
+
+    session.close()
+
+    assert ("close", (), {}) in fake_paramiko.instances[0].calls

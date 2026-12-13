@@ -11,6 +11,7 @@ A separate module so that paramiko is only imported when a command actually runs
 
 ## Constants
 
+- `KEEPALIVE_INTERVAL`
 - `MAX_KEPT_OUTPUT`
 
 ## Public
@@ -45,6 +46,14 @@ def _connect(self) -> paramiko.SSHClient
 ```python
 def _agent_key(self, agent: paramiko.Agent) -> paramiko.AgentKey
 ```
+
+#### `close`
+
+```python
+def close(self) -> None
+```
+
+Close the connection (the process ends it anyway; a library user that opens many sessions should).
 
 #### `run`
 
@@ -119,10 +128,13 @@ def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: param
 ### `_collect`
 
 ```python
-def _collect(channel: Any, command: list[str], timeout: float | None, on_output: Output | None, sleep: Callable[[float], None], monotonic: Callable[[], float]) -> tuple[str, str, int]
+def _collect(channel: Any, command: list[str], timeout: float | None, on_output: Output | None, sleep: Callable[[float], None], monotonic: Callable[[], float], *, alive: Callable[[], bool]) -> tuple[str, str, int]
 ```
 
 Read both streams of `channel` until the command has exited and everything is read.
+
+`alive` tells whether the connection is still up: when it is not, the command is abandoned at once (it may
+still run on the node), not at the deadline.
 
 ### class `_Stream`
 

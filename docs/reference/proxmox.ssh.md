@@ -69,6 +69,14 @@ def run(self, command: list[str], *, stdin: bytes | None=..., timeout: float | N
 
 Run `command` on the node; return its output, error output and exit status.
 
+#### `close`
+
+```python
+def close(self) -> None
+```
+
+Close the connection.
+
 ### class `Shell`
 
 ```python
@@ -132,6 +140,17 @@ def __init__(self, config: SshConfig, connect: Connect | None=None) -> None
 ```
 
 Remember the login settings; the connection opens on first use.
+
+#### `close`
+
+```python
+def close(self) -> None
+```
+
+Close the connection, if one is open; the next command connects again.
+
+A short-lived command ends the connection with its process; a library user that makes many shells should
+call this for each one.
 
 #### `run`
 

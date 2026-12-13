@@ -428,3 +428,36 @@ def test_the_options_of_every_command_are_the_same_text_everywhere():
         groups.add(help_text)
 
     assert len(groups) == 1
+
+
+# --- file system errors and a closed pipe -------------------------------------------------
+
+
+def test_a_file_system_error_is_reported_as_an_error_and_not_as_an_internal_one(monkeypatch, capsys):
+    def unwritable(args, reporter):
+        raise PermissionError(13, "Permission denied", "/etc/pve/x.hcl")
+
+    monkeypatch.setattr(commands, "print_tool_version", unwritable)
+
+    assert cli.main(["version"]) == 1
+    assert capsys.readouterr().err == "error: /etc/pve/x.hcl: Permission denied\n"
+
+
+def test_a_closed_pipe_exits_quietly(monkeypatch, capsys):
+    def reader_went_away(args, reporter):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(commands, "print_tool_version", reader_went_away)
+
+    assert cli.main(["version"]) == 1
+    assert capsys.readouterr().err == ""
+
+
+def test_debug_re_raises_a_file_system_error(monkeypatch):
+    def unwritable(args, reporter):
+        raise PermissionError(13, "Permission denied", "/x")
+
+    monkeypatch.setattr(commands, "print_tool_version", unwritable)
+
+    with pytest.raises(PermissionError):
+        cli.main(["--debug", "version"])

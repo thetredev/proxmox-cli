@@ -7,6 +7,7 @@ yet). Nothing that already exists is overwritten: an existing ``<name>.hcl`` is 
 ``infra/deploy.py`` is kept.
 """
 
+import contextlib
 import re
 from dataclasses import dataclass
 from importlib.metadata import requires
@@ -144,30 +145,57 @@ class Created:
     kept: bool  # True: it existed and was left alone
 
 
+def create_file(path: Path, text: str) -> bool:
+    """Create ``path`` with ``text``, never over anything that is there (a symlink too: nothing is written through
+    it). False if something is there already. ConfigError if the file cannot be written, and then no part of it
+    stays.
+    """
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            path.unlink()  # a file that is only partly written does not stay (nor does one never made)
+        raise ConfigError(f"cannot write {path}: {exc.strerror or exc}") from exc
+    return True
+
+
 def scaffold_vm(name: str, directory: Path) -> list[Created]:
     """Write ``<directory>/<name>.hcl``; ConfigError for an invalid name or an existing file."""
     validate_hostname(name, "name")
     config = directory / f"{name}.hcl"
-    if config.exists():
+    if not create_file(config, VM_TEMPLATE.format(name=name)):
         raise ConfigError(f"{config} already exists; choose another --name or remove the file")
-    config.write_text(VM_TEMPLATE.format(name=name), encoding="utf-8")
     return [Created(config, False)]
 
 
 def scaffold_ct(name: str, directory: Path) -> list[Created]:
     """Write ``<directory>/<name>.hcl`` and ``<directory>/infra/deploy.py``; the files, in that order.
 
-    Raises ConfigError for an invalid name or an existing ``<name>.hcl``.
+    Raises ConfigError for an invalid name or an existing ``<name>.hcl``. If a file cannot be written, the files
+    this call made are removed again, so a retry does not find the ones of this call.
     """
     validate_hostname(name)
     config = directory / f"{name}.hcl"
     deploy = directory / INFRA_DIR / DEPLOY_FILE
-    if config.exists():
-        raise ConfigError(f"{config} already exists; choose another --name or remove the file")
     names = {"name": name, "infra": INFRA_DIR, "deploy": DEPLOY_FILE, "pyinfra": pyinfra_requirement()}
-    deploy.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(CT_TEMPLATE.format(**names), encoding="utf-8")
-    kept = deploy.exists()
-    if not kept:
-        deploy.write_text(DEPLOY_TEMPLATE.format(**names), encoding="utf-8")
+    made: list[Path] = []
+    try:
+        if not create_file(config, CT_TEMPLATE.format(**names)):
+            raise ConfigError(f"{config} already exists; choose another --name or remove the file")
+        made.append(config)
+        try:
+            deploy.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ConfigError(f"cannot create {deploy.parent}: {exc.strerror or exc}") from exc
+        kept = not create_file(deploy, DEPLOY_TEMPLATE.format(**names))
+        if not kept:
+            made.append(deploy)
+    except BaseException:
+        for path in made:
+            with contextlib.suppress(OSError):
+                path.unlink()
+        raise
     return [Created(config, False), Created(deploy, kept)]

@@ -1,10 +1,11 @@
 import pytest
+import requests
 from proxmoxer import ResourceException
 
 from fake_pve import FakeApi
 from proxmox import pve
 from proxmox.config import ConfigError, PveConfig
-from proxmox.pve import LoggedApi, create_client, get_version
+from proxmox.pve import LoggedApi, UnknownOutcome, create_client, get_version, is_transient
 
 
 def make_config(verify_ssl: bool = True) -> PveConfig:
@@ -28,6 +29,7 @@ def test_create_client_passes_token_credentials(fake_proxmox_api):
         "token_name": "proxmox-cli",
         "token_value": "secret",
         "verify_ssl": False,
+        "timeout": (pve.CONNECT_TIMEOUT, 60.0),  # (connect, read): requests' own timeout is what proxmoxer passes on
     }
 
 
@@ -123,3 +125,93 @@ def test_a_session_that_ignores_the_pin_is_an_error(fake_proxmox_api, monkeypatc
 
     with pytest.raises(ConfigError, match="the pin did not take effect"):
         pve.create_client(config)
+
+
+# --- timeouts and retries -------------------------------------------------------------
+
+
+def answers(*failures, then="answer"):
+    """A response that raises each of ``failures`` in turn, then gives ``then``."""
+    queue = list(failures)
+
+    def respond(**_params):
+        if queue:
+            raise queue.pop(0)
+        return then
+
+    return respond
+
+
+def test_a_read_that_fails_for_a_moment_is_tried_again_with_a_growing_pause():
+    pauses = []
+    api = LoggedApi(
+        FakeApi({"nodes": answers(requests.ReadTimeout("slow"), requests.ConnectionError("gone"))}), sleep=pauses.append
+    )
+
+    assert api("nodes").get() == "answer"
+    assert pauses == [pve.GET_PAUSE, 2 * pve.GET_PAUSE]
+
+
+def test_a_read_gives_up_after_its_tries_and_raises_the_last_error():
+    pauses = []
+    failures = [requests.ReadTimeout(str(number)) for number in range(pve.GET_ATTEMPTS)]
+    api = LoggedApi(FakeApi({"nodes": answers(*failures)}), sleep=pauses.append)
+
+    with pytest.raises(requests.ReadTimeout, match=str(pve.GET_ATTEMPTS - 1)):
+        api("nodes").get()
+    assert len(pauses) == pve.GET_ATTEMPTS - 1
+
+
+@pytest.mark.parametrize(
+    "error", [ResourceException(503, "Service Unavailable", "busy"), requests.ConnectionError("x")]
+)
+def test_is_transient_for_no_answer_and_server_errors(error):
+    assert is_transient(error)
+
+
+@pytest.mark.parametrize(
+    "error", [ResourceException(404, "Not Found", "no"), ResourceException(400, "Bad", "no"), ValueError("x")]
+)
+def test_a_refusal_or_a_bug_is_not_transient(error):
+    assert not is_transient(error)
+
+
+def test_a_refused_read_is_not_tried_again():
+    pauses = []
+    api = LoggedApi(
+        FakeApi({"nodes/pve/lxc/100/config": ResourceException(404, "Not Found", "no CT")}), sleep=pauses.append
+    )
+
+    with pytest.raises(ResourceException):
+        api("nodes/pve/lxc/100/config").get()
+    assert pauses == []
+
+
+@pytest.mark.parametrize("method", ["post", "put", "delete"])
+def test_a_change_without_an_answer_says_it_may_have_taken_effect_and_is_not_repeated(method):
+    calls = []
+
+    def respond(**_params):
+        calls.append(1)
+        raise requests.ReadTimeout("no answer")
+
+    api = LoggedApi(
+        FakeApi({f"{method.upper()} nodes/pve/lxc/100": respond}), sleep=lambda seconds: pytest.fail("no pause")
+    )
+
+    with pytest.raises(UnknownOutcome, match="may or may not have taken effect"):
+        getattr(api("nodes/pve/lxc/100"), method)(vmid=100)
+    assert calls == [1]
+
+
+def test_a_change_the_node_refuses_keeps_its_error():
+    api = LoggedApi(FakeApi({"POST nodes/pve/lxc/100/status/start": ResourceException(500, "E", "locked")}))
+
+    with pytest.raises(ResourceException, match="locked"):
+        api("nodes/pve/lxc/100/status/start").post()
+
+
+def test_a_change_that_is_answered_returns_the_answer():
+    api = LoggedApi(FakeApi({"POST nodes/pve/lxc": "UPID:x"}))
+
+    assert api("nodes/pve/lxc").post(vmid=100) == "UPID:x"

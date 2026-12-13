@@ -95,6 +95,10 @@ class Session(Protocol):
         """Run ``command`` on the node; return its output, error output and exit status."""
         ...
 
+    def close(self) -> None:
+        """Close the connection."""
+        ...
+
 
 Connect = Callable[[SshConfig], Session]
 
@@ -139,6 +143,16 @@ class NodeShell:
         self._connect = connect  # None: ssh_session.connect_with_public_key, imported when needed
         self._session: Session | None = None
         self._local_node: str | None = None  # looked up once: the node the login reaches
+
+    def close(self) -> None:
+        """Close the connection, if one is open; the next command connects again.
+
+        A short-lived command ends the connection with its process; a library user that makes many shells should
+        call this for each one.
+        """
+        if self._session is not None:
+            self._session.close()
+            self._session = None
 
     def run(
         self,
