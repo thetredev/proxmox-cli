@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, NamedTuple
 
-# 4: the plan says which kind of guest it is about (`kind`); 3: bootstrap scripts are `chroot` and `boot`;
-# 2: signed, validated configuration in the plan
-PLAN_VERSION = 4
+# 5: the payload carries a format tag (`planfile.format_tag`): a diff file made with other options or another
+# plan format is refused as such; 4: the plan says which kind of guest it is about (`kind`); 3: bootstrap
+# scripts are `chroot` and `boot`; 2: signed, validated configuration in the plan
+PLAN_VERSION = 5
 GUEST_KINDS = ("lxc", "qemu")  # the values of ct_state.GuestKind (this module imports no other of the tool)
 
 # The kinds are StrEnums: their members are strings, so diff files (MessagePack) and comparisons

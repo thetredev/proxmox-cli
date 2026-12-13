@@ -3,6 +3,16 @@
 Layout: ``MAGIC`` (8 bytes) | format version (u16, big endian) | SHA-256 of the payload (32 bytes)
 | HMAC-SHA256 of the payload (32 bytes) | payload (MessagePack).
 
+The payload carries ``format``, a digest of what the payload is built from (``format_tag``): the plan format,
+the kinds of guest, the fields of a plan and the option tables of both kinds. A diff file whose tag differs was
+made by a tool that reads other options, so it is refused as made by another version, not as damaged.
+
+Policy: a diff file is applied by the version of this tool that made it. There is no migration: a diff file is
+a short-lived artifact, and a file of another version is made again with ``ct plan`` / ``vm plan``. A version
+bump says so in the header (``PLAN_VERSION``, the header's version is checked before anything else); a newer
+file asks for an upgrade of this tool, an older one for a new plan. A diff file older than ``MAX_PLAN_AGE`` is
+asked about before it is applied.
+
 A diff file is executable data: applying it changes the node and can run bootstrap scripts as
 root on it. So it is signed. The key is 32 random bytes in ``plan_key_path()``
 (``~/.config/proxmox/plan.key``), made on the first ``--output``, readable by its owner only; nobody
@@ -21,26 +31,31 @@ owner only.
 
 import contextlib
 import copy
+import dataclasses
+import functools
 import hashlib
 import hmac
 import os
 import secrets
 import struct
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 lazy import msgpack
 
+from proxmox import schema, vm_schema
 from proxmox.config import ConfigError
 from proxmox.ct_state import KIND_CT, GuestKind
 from proxmox.guest_types import UnmanagedKindError, guest_type
-from proxmox.plan_model import PLAN_VERSION, SECRET_FROM_ENV, SECRET_FROM_FILE, Plan
+from proxmox.plan_model import GUEST_KINDS, PLAN_VERSION, SECRET_FROM_ENV, SECRET_FROM_FILE, Plan
 from proxmox.validation_common import DOMAIN_LABEL
 
 MAGIC = b"PVEPLAN\x00"
 _HEADER = struct.Struct(">H32s32s")
 MAX_PLAN_SIZE = 64 * 1024 * 1024  # bytes; piping in the wrong thing fails fast
+MAX_PLAN_AGE = timedelta(hours=24)  # an older diff file is asked about before it is applied (PF6)
 KEY_SIZE = 32
 
 
@@ -126,9 +141,56 @@ def _signature(key: bytes, payload: bytes | memoryview) -> bytes:
 # --- the file --------------------------------------------------------------------------------
 
 
+@functools.cache
+def format_tag() -> str:
+    """A digest of the format of a diff file: the plan version, the guest kinds, the fields of a plan and every
+    option of both kinds of guest (name, API name, kind, default, reset, flags).
+
+    Any of these changing makes older diff files unreadable on purpose: their checks and steps were made from other
+    options. The digest is stable across processes (the sentinels are named, not printed by ``repr``).
+    """
+    lines = [
+        f"plan version {PLAN_VERSION}",
+        f"kinds {GUEST_KINDS}",
+        "plan fields " + " ".join(field.name for field in dataclasses.fields(Plan)),
+    ]
+    for module in (schema, vm_schema):
+        lines.extend(_option_lines(module.__name__, vars(module)))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def _option_lines(where: str, value: Any) -> list[str]:
+    """One line per option found in ``value`` (an option, or tables, lists and dicts of them), in a fixed order."""
+    if isinstance(value, schema.Option):
+        fields = [f"{field.name}={_rendered(getattr(value, field.name))}" for field in dataclasses.fields(value)]
+        return [f"{where}: " + " ".join(fields)]
+    if isinstance(value, dict):
+        return [line for key in sorted(value) for line in _option_lines(f"{where}[{key}]", value[key])]
+    if isinstance(value, list | tuple):
+        return [line for index, item in enumerate(value) for line in _option_lines(f"{where}[{index}]", item)]
+    return []
+
+
+def _rendered(value: Any) -> str:
+    """A value of an option as text that does not change between processes."""
+    for name in ("MISSING", "SAME", "NEVER"):
+        if value is getattr(schema, name):
+            return name
+    return repr(value)
+
+
+def plan_age(plan: Plan, now: datetime) -> timedelta:
+    """How long ago the plan was made (``created`` is UTC, ISO 8601 with a ``Z``)."""
+    return now - datetime.strptime(plan.created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
 def dumps(plan: Plan, key: bytes) -> bytes:
     """Serialise and sign ``plan`` with ``key``."""
-    payload = msgpack.packb(plan.to_payload(), use_bin_type=True)
+    try:
+        payload = msgpack.packb(plan.to_payload() | {"format": format_tag()}, use_bin_type=True)
+    except (OverflowError, TypeError, ValueError) as exc:
+        # a number msgpack cannot store (too large, or not an int/float): the plan cannot be written
+        raise PlanFileError(f"the diff file cannot be written: {exc}") from exc
     header = _HEADER.pack(plan.version, hashlib.sha256(payload).digest(), _signature(key, payload))
     return MAGIC + header + payload
 
@@ -142,9 +204,15 @@ def loads(data: bytes, key: bytes | None, *, trust: bool = False, kind: str = KI
     if not data.startswith(MAGIC) or len(data) < len(MAGIC) + struct.calcsize(">H"):
         raise PlanFileError("not a diff file")
     (version,) = struct.unpack_from(">H", data, len(MAGIC))
-    if version != PLAN_VERSION:
+    if version > PLAN_VERSION:
         raise PlanFileError(
-            f"diff file version {version} is not supported (expected {PLAN_VERSION}); make the plan again"
+            f"the diff file is version {version}, made by a newer proxmox-cli (this one reads version "
+            f"{PLAN_VERSION}): upgrade this tool to apply it"
+        )
+    if version < PLAN_VERSION:
+        raise PlanFileError(
+            f"the diff file is version {version}, made by an older proxmox-cli (this one reads version "
+            f"{PLAN_VERSION}): make the plan again"
         )
     if len(data) < offset:
         raise PlanFileError("the diff file is damaged (truncated)")
@@ -155,8 +223,19 @@ def loads(data: bytes, key: bytes | None, *, trust: bool = False, kind: str = KI
     if not trust:
         _verify(payload, signature, key)
     try:
-        plan = Plan.from_payload(msgpack.unpackb(payload, raw=False, strict_map_key=True))
-    except (msgpack.UnpackException, KeyError, TypeError, ValueError) as exc:
+        fields = msgpack.unpackb(payload, raw=False, strict_map_key=True)
+    except msgpack.UnpackException as exc:
+        raise PlanFileError(f"the diff file is damaged: {exc}") from exc
+    if not isinstance(fields, dict):
+        raise PlanFileError("the diff file is damaged: its payload is not a mapping")
+    if fields.get("format") != format_tag():
+        raise PlanFileError(
+            "the diff file was made by another version of proxmox-cli (its plan format or configuration options "
+            "differ from this one): make the plan again"
+        )
+    try:
+        plan = Plan.from_payload(fields)
+    except (KeyError, TypeError, ValueError) as exc:
         raise PlanFileError(f"the diff file is damaged: {exc}") from exc
     if plan.kind != kind:
         wanted = GuestKind(kind).noun

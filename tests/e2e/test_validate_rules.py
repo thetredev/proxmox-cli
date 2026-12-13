@@ -48,7 +48,9 @@ RULES = [
 @pytest.mark.parametrize(("block", "message"), RULES)
 def test_a_value_that_breaks_a_rule_is_rejected_with_its_message(tmp_path, capsys, block, message):
     path = tmp_path / "rule.hcl"
-    path.write_text(MINIMAL + "\n" + block + "\n", encoding="utf-8")
+    # a rule about ostemplate replaces the line MINIMAL has: a second one is a duplicate, refused first (H4)
+    base = "".join(line for line in MINIMAL.splitlines(keepends=True) if not line.startswith("ostemplate"))
+    path.write_text(base + "\n" + block + "\n", encoding="utf-8")
 
     assert cli.main(["ct", "validate", str(path)]) == 1
     assert message in capsys.readouterr().err

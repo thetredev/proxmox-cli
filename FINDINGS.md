@@ -486,13 +486,13 @@ Results of the nine probes:
 - A plan of the other kind of guest, or of an unknown kind, is refused with a clear message.
 
 ### Fix checklist (not started)
-- [ ] PF1 golden diff file and fingerprint test
-- [ ] PF2 tag or bump for the canonical form; message
-- [ ] PF3 payload version check; newer / older wording
-- [ ] PF4 friendlier format-mismatch errors
-- [ ] PF5 portable config path, second round without the file
-- [ ] PF6 age warning or limit
-- [ ] PF7 write the policy down
+- [x] PF1 `tests/golden/plan-v5.bin` (loads, and is written again byte for byte) and `EXPECTED_FORMAT_TAG` (the pin; its failure message says what to do). Version is 5.
+- [~] PF2 the payload carries `format`, a digest of the plan fields, `GUEST_KINDS` and both option tables (`planfile.format_tag`); a file whose tag differs is refused as "made by another version: make the plan again" (after the signature, before anything is read from it). **Not covered:** changes to the canonical-form code (`ct_model.canonicalize`, `vm_model`) alone. The golden file and the `desired` check catch those in the test suite; at runtime a plan made before such a change is still refused only as false drift or as "desired state is not what its configuration gives". Adding a canonical sample to the tag was not done, since it would pull the model modules into `planfile`.
+- [x] PF3 a newer header version says "made by a newer proxmox-cli ... upgrade this tool"; an older one says "make the plan again". The payload's own version is checked against the header, as before.
+- [x] PF4 a payload of another format is refused by its tag before any field is read, so unknown keys cannot come from another version. A payload that is signed but has a bad shape is "damaged" (it can only be a bug). The debug log of dropped keys was not added: with the tag there is nothing to drop.
+- [x] PF5 accepted as decided: the second round asks for the path (`apply_again`), no search elsewhere, exit 1. The stored path still carries the directory it was given in; that is kept, since it is what the message names.
+- [x] PF6 `ct apply` of a stored diff file older than 24 h (`planfile.MAX_PLAN_AGE`) asks first (`commands._check_plan_age`, the `replan_confirmer` pattern: `--yes` / `--force` answer yes, no terminal without `--yes` is an error). Not done: showing the age in `ct diff`, and a replay check against the revert of a node; both would need a decision of their own.
+- [x] PF7 the policy is written down in the README ("Diff files") and in the `planfile` docstring: a diff file is applied by the version that made it, no migration, a short-lived artifact.
 
 
 ## HCL input validation pass (done)
@@ -539,10 +539,10 @@ Reviewed by reading: `ct_validation.render_script` and the bootstrap command bui
 ### Fix checklist (not started)
 - [x] H1 no token text in parse errors (done: a syntax error says `syntax error at line N, column M` only, and a file that is not UTF-8 says so without its bytes). Confinement of includes (the fix suggested above) was **not** adopted: the owner wants system-wide HCL files includable, as with C's `#include`, so absolute paths and `..` stay allowed. The remaining risk is what the finding describes: an include of a secret file reads it, which the owner accepts as the price of that feature; only a parse error would have shown its content, and that is gone.
 - [x] H2 size limit before parsing: `MAX_CONFIG_BYTES` (1 MiB) per file, read with a bound before parsing; `MAX_CONFIG_VALUES` (10,000 list items and map entries per file, counted after parsing, iteratively) instead of per-field caps, which covers `environment`, `tags`, `bootstrap.variables` and the rest in one rule (see M1).
-- [ ] H3 upper bounds; `PlanFileError` for `dumps` errors
-- [ ] H4 duplicate attributes
-- [ ] H5 `RecursionError` -> `ConfigError`
-- [ ] H6 keep in mind when writing the README warning for bootstrap variables
+- [x] H3 upper bounds: `check_int` without a maximum ends at `MAX_INT` (2**53, the largest exact JSON number), and its message says so; `rate_limit` has a ceiling of 1000000 MB/s (`MAX_RATE_LIMIT`, documented in `configs/ct.hcl` and `configs/vm.hcl`); `planfile.dumps` turns a number msgpack cannot store into `PlanFileError`. Tests: `test_validation_common.py`, `test_ct_validation.py`, `test_vm_validation.py`, `test_planfile.py`.
+- [x] H4 duplicate attributes: refused on the parse tree (`ct._refuse_repeated_attributes`), at top level and in any block, with both line numbers. Tests: `test_ct.py`.
+- [x] H5 nesting too deep for the parser is `ConfigError` (`RecursionError` caught in `_parse`). Test: `test_ct.py` (5000 levels).
+- [x] H6 README and `configs/ct.hcl` now say that a variable is shell code unless the script quotes it, and that the layout operators quote nothing.
 
 
 ## Documentation accuracy pass (done)
@@ -819,7 +819,7 @@ Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an inte
 
 All areas of `FINDINGS.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; the items still open are listed below. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
 Remaining work, in a suggested order (`[~]` and `[x]` count as fixed):
-1. HCL and plan files: H3 (upper bounds, `PlanFileError` for `dumps` errors), H4 (duplicate attributes), H5 (`RecursionError` to `ConfigError`), H6 (README warning for bootstrap variables), and PF1-PF7 (golden diff file, canonical-form version, payload version check, format-mismatch wording, portable config path for the second round, age limit, written-down policy).
+1. HCL and plan files: done, except PF2's canonical-form gap (`[~]`, see its entry: the tag covers the plan fields, the kinds and the option tables, not the canonicalize code).
 2. Tests and duplication, after 1-2 (the tests should pin the new behaviour): T3 (write the new expectations before changing C1, R1, R2, R4), T4 (`match` and follow-up assertions; tighten loose table rows), T5 and D5 (review the VM tests rule by rule), D2 (table-driven model skeleton), D4 (capabilities on `GuestType`).
 3. Performance and developer experience: P4 (faster e2e teardown, shared CTs in the snapshot tests), P5 (a summary line of requests and time; collect the real task durations first), M4 (lower `MAX_PLAN_SIZE`, optional).
 Dependency items that need your decision or CI changes are noted in their entries (DP2 CI jobs and DP6 are commented out in `.gitlab-ci.yml`, meant for the future).

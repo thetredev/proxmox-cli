@@ -100,17 +100,33 @@ def check_flags(where: str, block: Mapping[str, Any], keys: tuple[str, ...]) -> 
             check_bool(where, key, block[key])
 
 
+# the largest integer a JSON number carries exactly: a value above it cannot be sent to the API or stored in a diff file
+MAX_INT = 2**53
+
+
 def check_int(where: str, key: str, value: Any, *, minimum: int, maximum: int | None = None) -> None:
-    """Require an int in the range."""
-    if not is_int(value) or value < minimum or (maximum is not None and value > maximum):
-        bounds = f"at least {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+    """Require an int in the range; without ``maximum`` the range ends at ``MAX_INT``."""
+    upper = MAX_INT if maximum is None else maximum
+    if not is_int(value) or value < minimum or value > upper:
+        bounds = f"at least {minimum} and at most {upper}" if maximum is None else f"between {minimum} and {maximum}"
         raise ConfigError(f"{where}: {key} must be an integer {bounds}, got {value!r}")
+
+
+# a network rate limit in MB/s: 1,000,000 MB/s (about 1 TB/s) is far above any link
+MAX_RATE_LIMIT = 1_000_000
+
+
+def _plain(number: float) -> str:
+    """A bound as a reader writes it: 1000000 and not 1e+06."""
+    return f"{number:.0f}" if float(number).is_integer() else f"{number:g}"
 
 
 def check_number(where: str, key: str, value: Any, *, minimum: float, maximum: float) -> None:
     """Require a number in the range."""
     if isinstance(value, bool) or not isinstance(value, int | float) or not minimum <= value <= maximum:
-        raise ConfigError(f"{where}: {key} must be a number between {minimum:g} and {maximum:g}, got {value!r}")
+        raise ConfigError(
+            f"{where}: {key} must be a number between {_plain(minimum)} and {_plain(maximum)}, got {value!r}"
+        )
 
 
 def check_str(where: str, key: str, value: Any) -> str:
@@ -259,7 +275,7 @@ def check_network_limits(where: str, block: Mapping[str, Any]) -> None:
         if len(set(trunks)) != len(trunks):
             raise ConfigError(f"{where}: trunks must not contain duplicates, got {trunks!r}")
     if "rate_limit" in block:
-        check_number(where, "rate_limit", block["rate_limit"], minimum=0, maximum=float("inf"))
+        check_number(where, "rate_limit", block["rate_limit"], minimum=0, maximum=MAX_RATE_LIMIT)
 
 
 def check_description(where: str, value: Any) -> str:

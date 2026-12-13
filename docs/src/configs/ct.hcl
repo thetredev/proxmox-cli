@@ -427,7 +427,7 @@ rootfs {
 ##   gateway6      IPv6 address (no prefix length, no %interface)
 ##   vlan_tag      integer 1 - 4094
 ##   trunks        list of VLAN IDs, each 1 - 4094, no duplicates
-##   rate_limit    number >= 0, in MB/s
+##   rate_limit    number from 0 to 1000000, in MB/s
 ##   link_down     boolean    disconnect the interface (like pulling the plug)
 ##   host_managed  boolean    the host, not the container, configures the interface's addresses
 ##
@@ -657,9 +657,11 @@ network "net0" {
 ##            (spaces inside are optional) in a `chroot` / `boot` script is replaced by the value,
 ##            and the shell only gets the finished script, so the variables exist in Python only,
 ##            not as shell variables or environment. The text is inserted as it is: quote it in the
-##            script where the shell needs it ("{{ NAME }}"). A placeholder without a variable is an
-##            error (also in `ct validate`); `\{{ NAME }}` stays the literal text `{{ NAME }}`. The
-##            plan lists the names only (the SHA-256 of a script is the one of the script as written).
+##            script where the shell needs it ("{{ NAME }}"). A variable is shell code unless the
+##            script quotes it: a value such as `x; rm -rf /` or `$(...)` runs when it is not quoted.
+##            A placeholder without a variable is an error (also in `ct validate`); `\{{ NAME }}` stays
+##            the literal text `{{ NAME }}`. The plan lists the names only (the SHA-256 of a script is the
+##            one of the script as written).
 ##            Text in a value is read as written: this parser does not unescape `$${` as the HCL2 specification
 ##            does, so `$${NAME}` and `${NAME}` reach a script (and Proxmox) as typed. Write what you mean.
 ##            An operator after the name reads the value in one of YAML's multiline styles

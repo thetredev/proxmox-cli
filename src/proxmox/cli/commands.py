@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,16 @@ from proxmox.manual import install_pages
 from proxmox.plan import Confirm, Plan, PlanError, build_plan, find_target, preview_selection
 from proxmox.plan_model import ACTION_NONE, ACTION_UPDATE, CHECK_FAILED, Check
 from proxmox.plan_render import headline, render_checks, render_plan, summary
-from proxmox.planfile import dumps, load_key, load_or_create_key, read_plan, read_plan_stream, write_plan
+from proxmox.planfile import (
+    MAX_PLAN_AGE,
+    dumps,
+    load_key,
+    load_or_create_key,
+    plan_age,
+    read_plan,
+    read_plan_stream,
+    write_plan,
+)
 from proxmox.power import SHUTDOWN, START, STOP, power_ct, stop_ct
 from proxmox.pve import create_client, get_version
 from proxmox.remote import run_in_ct
@@ -460,7 +470,7 @@ def _live_diff(plan: Plan, args: argparse.Namespace, reporter: Reporter) -> Plan
     fresh = replan(plan, PveReader(node.client, node.shell), confirm=confirmer(_assume_yes(args)))
     stored, now = _paths(plan), _paths(fresh)
     noun = GuestKind(plan.kind).noun
-    reporter(f"Diff file made {plan.created} from {plan.config_file}; merged with the live {noun}, nothing is applied.")
+    reporter(f"Diff file {_made_text(plan)} from {plan.config_file}; merged with the live {noun}, nothing is applied.")
     if plan.action != fresh.action:
         reporter(
             f"The diff file was made to {plan.action} the {noun}; with the node as it is now it is to {fresh.action}."
@@ -490,7 +500,7 @@ def run_diff(args: argparse.Namespace, reporter: Reporter) -> int:
     if args.live:
         plan = _live_diff(plan, args, reporter)
     else:
-        reporter(f"Diff file made {plan.created} from {plan.config_file}; it is not applied and the node is not read.")
+        reporter(f"Diff file {_made_text(plan)} from {plan.config_file}; it is not applied and the node is not read.")
     print(render_plan(plan, color=use_color(sys.stdout)))
     return 0 if plan.ok else 1
 
@@ -502,7 +512,7 @@ def _preview_selection(plan: Plan, select: Selection, reporter: Reporter) -> int
         have = ", ".join(change.path for change in [*preview.selected, *preview.left_out]) or "none"
         raise ApplyError(f"--hcl {', '.join(preview.unmatched)} picks no change of the diff file (changes: {have})")
     reporter(
-        f"Diff file made {plan.created} from {plan.config_file}; preview of --hcl {select}: nothing is applied and "
+        f"Diff file {_made_text(plan)} from {plan.config_file}; preview of --hcl {select}: nothing is applied and "
         "the node is not read. The checks are not shown: `ct apply` runs them."
     )
     shown = replace(
@@ -565,7 +575,30 @@ def run_apply(args: argparse.Namespace, reporter: Reporter) -> int:
             raise PlanError("not applying a plan that cannot be applied")
         return apply_and_report(plan, node, options, reporter)
     plan = read_diff_file(args.diff_file, trust=args.trust_plan, kind=args.kind)
+    _check_plan_age(plan, datetime.now(UTC), replan_confirmer(args.yes))
     return apply_and_report(plan, connect(Settings.from_env(), with_shell=True), options, reporter)
+
+
+def _check_plan_age(plan: Plan, now: datetime, confirm: Callable[[str], bool]) -> None:
+    """Ask before applying a stored diff file older than ``MAX_PLAN_AGE`` (PF6): the node may have changed in
+    ways the plan does not show. ``--yes`` (and ``--force``) answer yes; no answer is an error."""
+    age = plan_age(plan, now)
+    if age <= MAX_PLAN_AGE:
+        return
+    limit = int(MAX_PLAN_AGE.total_seconds() // 3600)
+    if not confirm(f"The diff file was made {_age_text(age)} ago, longer than {limit} hours."):
+        raise PlanError(f"not applying the diff file made {_age_text(age)} ago: make a new one with a plan")
+
+
+def _age_text(age: timedelta) -> str:
+    """An age as a reader says it: whole days from 48 hours on, else whole hours."""
+    hours = int(age.total_seconds() // 3600)
+    return f"{hours // 24} days" if hours >= 48 else f"{hours} hours"
+
+
+def _made_text(plan: Plan) -> str:
+    """When a diff file was made, and how long ago (``ct diff`` shows it: PF6)."""
+    return f"made {plan.created} ({_age_text(plan_age(plan, datetime.now(UTC)))} ago)"
 
 
 def run_destroy(args: argparse.Namespace, reporter: Reporter) -> int:

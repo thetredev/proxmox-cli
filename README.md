@@ -709,14 +709,22 @@ scripts as root on it. So:
   diff file whose steps were edited (also with `--trust-plan`) is refused, since what you read in the
   plan would not be what is applied.
 - A diff file says which kind of guest it is about (a CT); `ct apply` and `ct diff` refuse one about
-  anything else. A diff file stored by an older version of this tool (an older diff file format) is
-  refused with "make the plan again": run `ct plan --output` again.
+  anything else.
+- **Policy: a diff file is applied by the version of this tool that made it.** There is no migration:
+  a diff file is a short-lived artifact. A diff file of an older version, or one whose plan format or
+  configuration options differ from this version's, is refused with "make the plan again": run
+  `ct plan --output` again. A diff file of a newer version is refused with "upgrade this tool". CI that
+  plans and applies on different images must use the same version for both.
+- A diff file older than 24 hours is asked about before `ct apply` applies it (the node may have changed
+  in ways the plan does not show). `--yes` (or `--force`) answers yes; without a terminal and without
+  `--yes` the apply is an error. A plan made by the same command (`ct apply <config file> --plan`) is new.
 - A diff file is at most 64 MiB, and it is written readable by you only. It contains the root
   password if the configuration sets `password`; `password_env` and `password_file` (see
   `configs/ct.hcl`) keep the password out of the plan: it is read when the plan is applied.
 - The plan shows the bootstrap scripts it would run (first line, size and SHA-256 of each).
 
-To review a diff file before you apply it, print it again with `ct diff`:
+To review a diff file before you apply it, print it again with `ct diff`. It says when the file was made and
+how long ago (a diff file older than 24 hours is asked about by `ct apply`):
 
 ```
 proxmox ct diff plan.bin           # the plan, as `ct plan` printed it; `-` reads standard input
@@ -956,6 +964,12 @@ script, not variables or environment. Values (strings, numbers, booleans) are in
 quote them in the script where the shell needs it. A `{{ NAME }}` without a variable is an error,
 also in `ct validate`; write `\{{ NAME }}` for the literal text. The plan lists the variable names
 (not the values).
+
+> **Warning: a variable is shell code unless the script quotes it.** The value is pasted into the script
+> text, so a value such as `x; rm -rf /`, `$(...)` or a backtick runs as shell commands when the placeholder
+> is not inside quotes. The `{{ NAME | }}` style operators only control the layout of multi-line text; they
+> do not quote anything. Write `"{{ NAME }}"` for a value that is a string, and never put a variable where the
+> shell would split or expand it.
 
 ### Waiting for internet access before `boot`
 

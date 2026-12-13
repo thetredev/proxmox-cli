@@ -20,6 +20,8 @@ limits of a network device (MTU, VLANs, rate).
 - `VOLUME_ID`
 - `PATH_CHARS`
 - `PREFIX_LENGTH`
+- `MAX_INT`
+- `MAX_RATE_LIMIT`
 
 ## Public
 
@@ -85,7 +87,7 @@ Require every flag among `keys` that is present to be a bool.
 def check_int(where: str, key: str, value: Any, *, minimum: int, maximum: int | None=None) -> None
 ```
 
-Require an int in the range.
+Require an int in the range; without `maximum` the range ends at `MAX_INT`.
 
 ### `check_number`
 
@@ -232,6 +234,14 @@ def check_size(where: str, value: Any) -> str
 A positive size like `8G` or `512M` (a number of bytes without a unit).
 
 ## Internal
+
+### `_plain`
+
+```python
+def _plain(number: float) -> str
+```
+
+A bound as a reader writes it: 1000000 and not 1e+06.
 
 ### `_check_ip_config`
 

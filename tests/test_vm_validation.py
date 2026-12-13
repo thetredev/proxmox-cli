@@ -54,7 +54,8 @@ def test_unknown_options_are_rejected_at_every_level():
     ],
 )
 def test_top_level_rules(line, message):
-    invalid(line + "\n", message)
+    # a `name` line replaces the one MINIMAL has (a second one is refused as a duplicate, see H4)
+    invalid(line + "\n", message, base="" if line.startswith("name") else MINIMAL)
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -437,3 +438,26 @@ def test_dollar_braces_are_kept_as_written_not_unescaped():
     config = parse('description = "cost ${foo} and $${bar}"\n')
 
     assert config["description"] == "cost ${foo} and $${bar}"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('hostname = "a"\nhostname = "b"\n', "hostname is set twice (lines 1 and 2)"),
+        ("memory {\n  dedicated = 1\n  dedicated = 2\n}\n", "dedicated is set twice (lines 2 and 3)"),
+    ],
+)
+def test_an_attribute_set_twice_is_refused(tmp_path, text, message):
+    # an attribute set twice would otherwise silently keep its last value (H4)
+    path = tmp_path / "ct.hcl"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_ct_config(path)
+
+
+def test_a_value_nested_too_deeply_is_a_config_error(tmp_path):
+    # the parser recurses per level: deep nesting is a user error, not an internal one (H5)
+    path = tmp_path / "ct.hcl"
+    path.write_text("tags = " + "[" * 5000 + "]" * 5000 + "\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="nested too deeply to be read"):
+        load_ct_config(path)

@@ -333,6 +333,31 @@ def _preview_selection(plan: Plan, select: Selection, reporter: Reporter) -> int
 
 `ct diff --hcl`: the changes of the selection, and what it leaves out; nothing is applied or read.
 
+### `_check_plan_age`
+
+```python
+def _check_plan_age(plan: Plan, now: datetime, confirm: Callable[[str], bool]) -> None
+```
+
+Ask before applying a stored diff file older than `MAX_PLAN_AGE` (PF6): the node may have changed in
+ways the plan does not show. `--yes` (and `--force`) answer yes; no answer is an error.
+
+### `_age_text`
+
+```python
+def _age_text(age: timedelta) -> str
+```
+
+An age as a reader says it: whole days from 48 hours on, else whole hours.
+
+### `_made_text`
+
+```python
+def _made_text(plan: Plan) -> str
+```
+
+When a diff file was made, and how long ago (`ct diff` shows it: PF6).
+
 ### `_power_changes_nothing`
 
 ```python

@@ -289,7 +289,7 @@ disk "scsi0" {
 ##   firewall     boolean  apply the VM's firewall to this card (default false)
 ##   vlan_tag     integer  VLAN ID 1 - 4094 (removed when left out)
 ##   trunks       list     VLAN IDs 1 - 4094 allowed on the card (removed when left out)
-##   rate_limit   number   MB/s (removed when left out)
+##   rate_limit   number   0 to 1000000, MB/s (removed when left out)
 ##   mtu          integer  MTU, 64 - 65520 (removed when left out; virtio only)
 ##   queues       integer  multiqueue, 1 - 64 (removed when left out; virtio only)
 ##   link_down    boolean  disconnect the card (default false)

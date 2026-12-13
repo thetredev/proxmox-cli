@@ -207,7 +207,7 @@ def test_memory_dedicated_valid(dedicated):
     assert_valid(lambda c: c["memory"][0].update(dedicated=dedicated))
 
 
-@pytest.mark.parametrize("dedicated", [0, 15, -512, "512", True, 512.0, None])
+@pytest.mark.parametrize("dedicated", [0, 15, -512, "512", True, 512.0, None, 2**53 + 1])
 def test_memory_dedicated_invalid(dedicated):
     assert_invalid(
         lambda c: c["memory"][0].update(dedicated=dedicated),
@@ -1769,6 +1769,11 @@ def test_network_trunks_reject_duplicates():
 @pytest.mark.parametrize("rate", [0, 1, 12.5, 1000])
 def test_network_rate_limit_valid(rate):
     assert_valid(lambda c: net0(c).update(rate_limit=rate))
+
+
+@pytest.mark.parametrize("rate", [1_000_001, float("inf")])
+def test_network_rate_limit_above_the_ceiling_is_refused(rate):
+    assert_invalid(lambda c: net0(c).update(rate_limit=rate), "rate_limit must be a number between 0 and 1000000")
 
 
 @pytest.mark.parametrize("rate", [-1, -0.5, "10", True, None, float("nan")])

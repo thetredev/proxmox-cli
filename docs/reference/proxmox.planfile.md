@@ -9,6 +9,16 @@ Storing and loading a plan as a compact binary file.
 Layout: `MAGIC` (8 bytes) | format version (u16, big endian) | SHA-256 of the payload (32 bytes)
 | HMAC-SHA256 of the payload (32 bytes) | payload (MessagePack).
 
+The payload carries `format`, a digest of what the payload is built from (`format_tag`): the plan format,
+the kinds of guest, the fields of a plan and the option tables of both kinds. A diff file whose tag differs was
+made by a tool that reads other options, so it is refused as made by another version, not as damaged.
+
+Policy: a diff file is applied by the version of this tool that made it. There is no migration: a diff file is
+a short-lived artifact, and a file of another version is made again with `ct plan` / `vm plan`. A version
+bump says so in the header (`PLAN_VERSION`, the header's version is checked before anything else); a newer
+file asks for an upgrade of this tool, an older one for a new plan. A diff file older than `MAX_PLAN_AGE` is
+asked about before it is applied.
+
 A diff file is executable data: applying it changes the node and can run bootstrap scripts as
 root on it. So it is signed. The key is 32 random bytes in `plan_key_path()`
 (`~/.config/proxmox/plan.key`), made on the first `--output`, readable by its owner only; nobody
@@ -28,6 +38,7 @@ owner only.
 
 - `MAGIC`
 - `MAX_PLAN_SIZE`
+- `MAX_PLAN_AGE`
 - `KEY_SIZE`
 
 ## Public
@@ -68,6 +79,27 @@ This machine's plan key; made (32 random bytes, mode 0600) if there is none yet.
 The key is written to a temporary file first and linked into place, so another process sees no key or
 the whole key, never half of it. A symbolic link at `path` that leads nowhere is an error, not a place to
 write to.
+
+### `format_tag`
+
+```python
+@functools.cache
+def format_tag() -> str
+```
+
+A digest of the format of a diff file: the plan version, the guest kinds, the fields of a plan and every
+option of both kinds of guest (name, API name, kind, default, reset, flags).
+
+Any of these changing makes older diff files unreadable on purpose: their checks and steps were made from other
+options. The digest is stable across processes (the sentinels are named, not printed by `repr`).
+
+### `plan_age`
+
+```python
+def plan_age(plan: Plan, now: datetime) -> timedelta
+```
+
+How long ago the plan was made (`created` is UTC, ISO 8601 with a `Z`).
 
 ### `dumps`
 
@@ -138,6 +170,22 @@ Put `key` at `path` if nothing is there (`os.link` never replaces); False if som
 ```python
 def _signature(key: bytes, payload: bytes | memoryview) -> bytes
 ```
+
+### `_option_lines`
+
+```python
+def _option_lines(where: str, value: Any) -> list[str]
+```
+
+One line per option found in `value` (an option, or tables, lists and dicts of them), in a fixed order.
+
+### `_rendered`
+
+```python
+def _rendered(value: Any) -> str
+```
+
+A value of an option as text that does not change between processes.
 
 ### `_verify`
 

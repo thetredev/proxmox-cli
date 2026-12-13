@@ -3,6 +3,8 @@ import io
 import json
 import re
 import sys
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -12,7 +14,7 @@ from proxmoxer import ResourceException
 
 from cli_helpers import plan_and_apply
 from fake_pve import ALMA_CONF, FakeApi, FakeShell, alma_responses, alma_shell, forbidden
-from plan_samples import drifted_responses, new_ct_responses
+from plan_samples import build, drifted_responses, new_ct_responses
 from proxmox import cli, report, workflow
 from proxmox.cli import commands, prompts
 from proxmox.cli.main import error_locations
@@ -1737,7 +1739,10 @@ def test_diff_prints_the_stored_plan_without_touching_the_node(pve, tmp_path, ca
 
     captured = capsys.readouterr()
     assert "Changes:" in captured.out and "~ memory" in captured.out
-    assert f"Diff file made {read_plan(path, load_key()).created} from {CONFIG}" in captured.err
+    created = read_plan(path, load_key()).created
+    assert re.search(
+        rf"Diff file made {re.escape(created)} \(\d+ hours ago\) from {re.escape(str(CONFIG))}", captured.err
+    )
     assert api.requests == [] and api.writes == []
 
 
@@ -2129,3 +2134,47 @@ def test_apply_asks_for_another_id_when_the_configured_one_is_taken(pve, tmp_pat
 
     assert "CT ID 205 is already in use. Use ID: [108]" in capsys.readouterr().err
     assert api.writes[0][2]["vmid"] == 108
+
+
+# --- a stored diff file older than a day is asked about before it is applied (PF6) ------------------------------
+
+
+def plan_made_at(created: str) -> Plan:
+    return replace(build(new_ct_responses())[0], created=created)
+
+
+def test_a_recent_diff_file_is_applied_without_a_question():
+    asked: list[str] = []
+
+    def confirm(question: str) -> bool:
+        asked.append(question)
+        return True
+
+    commands._check_plan_age(plan_made_at("2026-01-01T00:00:00Z"), datetime(2026, 1, 1, 5, tzinfo=UTC), confirm)
+    assert asked == []
+
+
+def test_an_old_diff_file_is_asked_about_and_applied_on_yes():
+    asked: list[str] = []
+
+    def confirm(question: str) -> bool:
+        asked.append(question)
+        return True
+
+    commands._check_plan_age(plan_made_at("2026-01-01T00:00:00Z"), datetime(2026, 1, 3, 1, tzinfo=UTC), confirm)
+    assert asked == ["The diff file was made 2 days ago, longer than 24 hours."]
+
+
+def test_an_old_diff_file_that_is_not_confirmed_is_not_applied():
+    with pytest.raises(PlanError, match=r"not applying the diff file made 25 hours ago: make a new one"):
+        commands._check_plan_age(
+            plan_made_at("2026-01-01T00:00:00Z"), datetime(2026, 1, 2, 1, tzinfo=UTC), lambda question: False
+        )
+
+
+@pytest.mark.parametrize(
+    ("age", "text"),
+    [(timedelta(minutes=5), "0 hours"), (timedelta(hours=47), "47 hours"), (timedelta(hours=48), "2 days")],
+)
+def test_an_age_is_whole_hours_then_whole_days(age, text):
+    assert commands._age_text(age) == text

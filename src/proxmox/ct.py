@@ -8,6 +8,7 @@ from typing import Any, TypeGuard
 
 lazy import hcl2
 lazy from hcl2.utils import SerializationOptions
+lazy from lark import Token, Tree
 lazy from lark.exceptions import LarkError
 
 from proxmox import schema
@@ -187,15 +188,38 @@ def _count_values(data: Any) -> int:
     return total
 
 
+def _refuse_repeated_attributes(tree: Any, path: Path) -> None:
+    """HCL allows an attribute once per body; a repeated one would silently keep its last value, so it is an error.
+
+    Checked on the parse tree, where each attribute still has its line (``hcl2`` returns a dict that has lost it).
+    """
+    for body in tree.find_data("body"):
+        seen: dict[str, int] = {}
+        for attribute in body.children:
+            if not (isinstance(attribute, Tree) and attribute.data == "attribute"):
+                continue
+            name = next(attribute.scan_values(lambda value: isinstance(value, Token)))
+            if str(name) in seen:
+                raise ConfigError(
+                    f"invalid HCL2 in {path}: {name} is set twice (lines {seen[str(name)]} and {name.line}); "
+                    "keep one of them"
+                )
+            seen[str(name)] = name.line
+
+
 def _parse(path: Path, content: bytes) -> dict[str, Any]:
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ConfigError(f"invalid HCL2 in {path}: the file is not UTF-8 text") from exc
     try:
-        data = hcl2.loads(text, serialization_options=_hcl_options())
+        tree = hcl2.parses_to_tree(text)
+        _refuse_repeated_attributes(tree, path)
+        data = hcl2.serialize(hcl2.transform(tree), serialization_options=_hcl_options())
     except LarkError as exc:
         raise ConfigError(f"invalid HCL2 in {path}: {_position(exc)}") from exc
+    except RecursionError as exc:  # a value nested deeper than the parser can follow
+        raise ConfigError(f"invalid HCL2 in {path}: nested too deeply to be read") from exc
     if _count_values(data) > MAX_CONFIG_VALUES:
         raise ConfigError(f"config file {path} has more than {MAX_CONFIG_VALUES} values")
     return _drop_block_markers(data)

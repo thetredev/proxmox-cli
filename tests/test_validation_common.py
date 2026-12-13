@@ -1,7 +1,15 @@
 import pytest
 
 from proxmox.config import ConfigError
-from proxmox.validation_common import check_description, check_size, check_storage_id, check_tags
+from proxmox.validation_common import (
+    MAX_INT,
+    check_description,
+    check_int,
+    check_number,
+    check_size,
+    check_storage_id,
+    check_tags,
+)
 
 
 def test_a_description_is_text_of_at_most_8192_characters():
@@ -35,3 +43,24 @@ def test_a_size_is_positive(size):
 def test_a_size_that_is_not_positive_is_refused(size):
     with pytest.raises(ConfigError, match=r"^rootfs: size must be a positive size like 8G or 512M"):
         check_size("rootfs", size)
+
+
+def test_an_integer_without_a_maximum_ends_at_the_largest_exact_json_number():
+    check_int("vm", "memory", MAX_INT, minimum=0)
+    with pytest.raises(
+        ConfigError,
+        match=r"^vm: memory must be an integer at least 0 and at most 9007199254740992, got 9007199254740993$",
+    ):
+        check_int("vm", "memory", MAX_INT + 1, minimum=0)
+
+
+def test_an_integer_with_a_maximum_is_between_the_two():
+    check_int("vm", "mtu", 5, minimum=1, maximum=9)
+    with pytest.raises(ConfigError, match=r"^vm: mtu must be an integer between 1 and 9, got 10$"):
+        check_int("vm", "mtu", 10, minimum=1, maximum=9)
+
+
+def test_a_number_has_a_finite_maximum():
+    check_number("vm", "rate_limit", 1_000_000, minimum=0, maximum=1_000_000)
+    with pytest.raises(ConfigError, match=r"rate_limit must be a number between 0 and 1000000"):
+        check_number("vm", "rate_limit", 1_000_001, minimum=0, maximum=1_000_000)

@@ -169,6 +169,16 @@ def _count_values(data: Any) -> int
 
 The list items and map entries of parsed data, counted without recursion (a deep nesting is refused later).
 
+### `_refuse_repeated_attributes`
+
+```python
+def _refuse_repeated_attributes(tree: Any, path: Path) -> None
+```
+
+HCL allows an attribute once per body; a repeated one would silently keep its last value, so it is an error.
+
+Checked on the parse tree, where each attribute still has its line (`hcl2` returns a dict that has lost it).
+
 ### `_parse`
 
 ```python
