@@ -25,7 +25,7 @@ def test_the_qemu_command_never_writes_the_image_and_forwards_the_ports():
     command = qemu_command(config, Path("/tmp/x/monitor.sock"))
 
     assert command[0] == "qemu-system-x86_64" and "-enable-kvm" in command
-    assert "file=/lab/pve.qcow2,format=qcow2,snapshot=on,if=virtio" in command
+    assert "file=/lab/pve.qcow2,format=qcow2,snapshot=on,cache=none,if=virtio" in command
     nic = command[command.index("-nic") + 1]
     assert "hostfwd=tcp:127.0.0.1:18006-10.3.3.15:8006" in nic and "hostfwd=tcp:127.0.0.1:12206-10.3.3.15:22" in nic
     assert command[command.index("-smp") + 1] == "3" and command[command.index("-m") + 1] == "2048"
@@ -53,7 +53,7 @@ def test_software_emulation_replaces_kvm_and_the_host_cpu():
     assert "-enable-kvm" not in command and "host" not in command
     assert command[command.index("-accel") : command.index("-accel") + 2] == ["-accel", "tcg"]
     assert command[command.index("-cpu") + 1] == "max"
-    assert "file=/lab/pve.qcow2,format=qcow2,snapshot=on,if=virtio" in command  # still never written
+    assert "file=/lab/pve.qcow2,format=qcow2,snapshot=on,cache=none,if=virtio" in command  # still never written
 
 
 def test_software_gets_longer_timeouts_and_is_marked():

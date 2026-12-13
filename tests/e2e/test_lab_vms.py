@@ -30,7 +30,7 @@ BASE = (
     'name = "e2e-vm-{vmid}"\nvmid = {vmid}\nostype = "l26"\n\n'
     "cpu {{\n  cores = {cores}\n}}\n\nmemory {{\n  dedicated = {memory}\n}}\n"
 )
-DISK = '\ndisk "{slot}" {{\n  storage = "{storage}"\n  size    = "{size}"\n}}\n'
+DISK = '\ndisk "{slot}" {{\n  storage = "{storage}"\n  size    = "{size}"\n  cache   = "none"\n}}\n'
 
 
 @dataclass
@@ -86,7 +86,7 @@ def test_a_vm_is_created_changed_and_destroyed(vms, lab_api, capsys):
     assert vms.create(VMID, vms.file(VMID), *off) == 0
     config = config_of(lab_api, VMID)
     assert (config["name"], int(config["memory"])) == (f"e2e-vm-{VMID}", 128)
-    assert "size=1G" in config["scsi0"]
+    assert "size=1G" in config["scsi0"] and "cache=none" in config["scsi0"]
 
     # nothing left to change
     status, out, _ = main(capsys, "vm", "plan", str(vms.file(VMID)), "--yes")

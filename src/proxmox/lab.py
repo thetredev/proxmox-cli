@@ -132,7 +132,7 @@ def qemu_command(config: LabConfig, monitor: Path) -> list[str]:
         *(["-accel", "tcg", "-cpu", "max"] if config.software else ["-enable-kvm", "-cpu", "host"]),
         "-smp", str(config.cpus),
         "-m", str(config.memory),
-        "-drive", f"file={config.image},format=qcow2,snapshot=on,if=virtio",
+        "-drive", f"file={config.image},format=qcow2,snapshot=on,cache=none,if=virtio",
         "-nic", f"user,model=virtio-net-pci,net=10.3.3.0/24,host=10.3.3.2,{forwards}",
         "-display", "none",
         "-serial", "null",
