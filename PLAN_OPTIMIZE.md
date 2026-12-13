@@ -25,7 +25,7 @@ Others:
 ## Security pass (done)
 
 Reviewed: `planfile`, `apply`, `ssh`, `ssh_session`, `ct_params.step_problem`, `config`, `pve`, `report`, the bootstrap command builders, `ct_validation.render_script`.
-Not reviewed yet: `configure.py` (beyond `clean_env`), `pyinfra_connector`, `ct_raw` regexes, `selection`.
+Not reviewed in this pass: `configure.py` (beyond `clean_env`), `pyinfra_connector`, `ct_raw` regexes, `selection`. These are covered by the follow-up pass (U1-U5) near the end of this file.
 Nothing was run beyond one in-process probe for finding 1 (deleted afterwards). No repo files were changed.
 
 ### 1. Executed steps are not tied to the desired state (medium; high with `--trust-plan` on foreign files)
@@ -736,7 +736,72 @@ The tool is short-lived, so only peak size matters, not leaks.
 - [ ] M4 lower `MAX_PLAN_SIZE` (optional)
 
 
+## Follow-up pass: modules no earlier pass reviewed (done)
+
+Reviewed: what the security pass listed as not reviewed (`configure.py` beyond `clean_env`, `pyinfra_connector`, `ct_raw`, `selection`), plus `remote`, `manual`, `ssh` (`WRITE_SCRIPT`), the SSH-related parts of `config`, `bootstrap` and `ct_planning`, and `run_plan` / `run_rollback` in `cli/commands.py`. I also read pyinfra 3.11.3's SSH connector defaults in `.venv`.
+Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an interpolation, a mount point label with an apostrophe) and in-process calls of `Selection.parse` and `ct_hcl.Writer`. Nothing was run against a node.
+
+### U1. SSH to the CT trusts a new host key, and the CT itself picks the address (medium-low)
+- `configure.build_argv` sets `ssh_strict_host_key_checking=yes` for `--via pct` only. For SSH to the CT it sets nothing, so pyinfra's default applies. That default is `accept-new` (`pyinfra/connectors/ssh.py`, `DataMeta("SSH strict host key checking", "accept-new")`): an unknown key is accepted and saved to `~/.ssh/known_hosts`.
+- The address comes from `GET lxc/<id>/interfaces`, which reports what is configured inside the CT's network namespace. Root in the CT can add any address, and `find_ssh_address` tries RFC 1918 addresses first. A compromised or foreign CT can therefore point `ct configure` at another machine on the LAN. If the user's agent key is accepted there (common in a homelab), the deploy runs on that machine, along with the files and secrets it pushes, and that machine's host key is saved as trusted.
+- Side effects:
+  - A CT that is recreated with the same IP and a new host key then fails with a key mismatch from pyinfra.
+  - The README documents only the pct path's host-key policy (line 1075).
+  - The AGENTS.md invariant "SSH is strict" reads as if it covered this path too.
+  - pyinfra also offers every agent key and `~/.ssh/id_*` (`ssh_allow_agent` and `ssh_look_for_keys` default to True), which is not the tool's "only the `PROXMOX_SSH_PUBKEY` key" rule.
+- `ct exec --via ssh` uses the system `ssh` with the user's own `StrictHostKeyChecking` (usually `ask`), so a person sees the question. The address comes from the same source.
+- Fix: pass `ssh_strict_host_key_checking=yes` explicitly, with an opt-in option for a freshly created CT. Prefer, or require, an address that the CT's configuration sets (static `network.ip`) over one the CT reports. Document the policy of each path.
+
+### U2. SSH work assumes the guest is on the node `PROXMOX_HOST` names (medium-low; clusters only)
+- The SSH host is `PROXMOX_HOST` (`SshConfig.from_env`). Nothing compares the guest's node with the node behind that host: `grep` finds no such check in `plan`, `ct_planning`, `bootstrap` or `workflow`.
+- Raw `lxc.*` / `devN` writes: `conf_path(node, vmid)` is the cluster-wide path, so the read and the write work from any node. The flock on `/run/lock/lxc/pve-config-<vmid>.lock`, however, is local to the SSH host, while Proxmox takes that lock on the CT's own node. In a cluster the lock therefore synchronises with nothing, and only the digest check remains, with its window open from `sha256sum` to `mv`. That contradicts the AGENTS.md invariant that raw writes "take Proxmox's lock" (see also K3).
+- Bootstrap: a new CT on node B with `PROXMOX_HOST` on node A is created, then `pct mount` / `pct exec` run on A and fail. A failed bootstrap cannot be resumed (C5), so the new CT stays unbootstrapped. `ct exec --via pct` and `configure --via pct` fail late with `pct`'s own message. The README mentions this for `configure` only.
+- Fix: when a plan needs SSH or bootstrap, ask the SSH host once for its node name (`hostname`, or `nodename` in `/etc/pve/.members`). A mismatch with the guest's node becomes a failed check with a clear message. Do the same before `ct exec` / `configure --via pct`.
+
+### U3. `ct plan -o -` writes the binary plan to a terminal (low-medium)
+- `run_plan` writes `dumps(plan, key)` to `sys.stdout.buffer` without checking `isatty()`. The only `isatty` checks are for prompts, colour and `ct exec`.
+- The payload holds node text raw (`prior`: description and other free text), so control sequences from the node reach the terminal unsanitised. That breaks the AGENTS.md invariant "Text from the node cannot drive the terminal". An inline `password` (in `config` and in the create step) also ends up in the scrollback.
+- The mirror case is `ct apply -` / `ct diff -` with a terminal on stdin: the tool waits for binary input without saying so.
+- The closing message says "Plan saved to -".
+- Fix: refuse `-o -` when stdout is a terminal, and `-` as input when stdin is one ("redirect it to a file or a pipe"), as `gzip` does. Word the message "Plan written to standard output".
+
+### U4. `--hcl` cannot handle a quote inside a label or an unquoted value (low)
+- `selection._split` treats `'` and `"` anywhere as the start of a quoted part. Confirmed in-process:
+  - `description=it's fine` gives "unbalanced quotes" (the workaround `description="it's fine"` works).
+  - `mount_point[/srv/it's].size` gives "unbalanced brackets", which is misleading because the brackets are balanced. `ct validate` accepts that label, so the mount point can be defined but never selected, and no workaround exists.
+- Fix: a quote opens a quoted part only at the start of a value (right after `=`). Inside brackets it is an ordinary character. Add tests for both cases.
+
+### U5. Smaller items (low)
+- `manual._user_directory` compares paths without resolving them (`path == wanted`). Reasoned, not run:
+  - A trailing slash or a symlink in `XDG_DATA_HOME` or in `manpath`'s output makes a per-user install refuse.
+  - A relative `XDG_DATA_HOME` is used, although the XDG spec says to ignore it, so the pages land below the current directory.
+  - `man_search_path` runs `manpath` with no timeout and ignores its exit status.
+- pyinfra parses every `--data` value (`pyinfra_cli.util.parse_cli_arg`): `true` / `false` become booleans, digits an integer, and JSON is decoded. `host.data.pve_hostname` is therefore not always a `str` (a CT named `123` or `true`). The README table (line 1088) suggests it is the name as text. Fix: document it, or pass the values in a way pyinfra does not reinterpret.
+- `ct_hcl` writes `${...}` as it is, and python-hcl2 reads `${foo}` back literally and does not unescape `$${` (confirmed with `ct validate --json`). Files round-trip with this parser but mean something different to any other HCL2 tool. A user who escapes as the HCL spec says sends a literal `$${` to Proxmox. This is parser-specific behaviour like DP2; note it in `configs/ct.hcl` and pin it with a test.
+
+### What held up
+- `pyinfra_connector`:
+  - Commands are wrapped in `sh -c` as one quoted word, so pipes and redirects run in the CT, never on the node.
+  - Transfers go through a `mktemp -d` directory, which is removed on success and only warned about after an earlier error.
+  - `_temp_name` refuses `.` and `..`.
+  - `connect` checks `pct status` for `running`.
+- `ct_raw`: edits stay in the main section; `is_device_entry` refuses `..` and unknown options; `id_map` accepts only the one shape `systemd-nspawn` can express; `replace_raw_options` refuses unmanaged keys.
+- `selection`:
+  - Assignments to `vmid`, `password`, `lxc` and `bootstrap` are refused with a reason.
+  - The whole configuration is validated again after the assignments.
+  - Left-out firewall rules are restored by position, with an error for a gap.
+- `remote`: the node login uses `IdentitiesOnly` with the public key and `StrictHostKeyChecking=yes`, and the remote command is `shlex.join`ed after `--`.
+- `configure`: `clean_env` strips the token by name and by suffix (`*_TOKEN_VALUE`). `.env` values never enter `os.environ`, so they cannot leak to pyinfra (`grep` finds no `os.environ[...] =` or `putenv`). The inventory probe runs in `python -I`.
+
+### Fix checklist (not started)
+- [ ] U1 explicit host-key policy for SSH to the CT; prefer configured addresses; document
+- [ ] U2 check that the SSH host is the guest's node (plan, `ct exec`, `configure --via pct`)
+- [ ] U3 refuse binary plans to or from a terminal; message wording
+- [ ] U4 quotes in `--hcl` labels and values
+- [ ] U5 man paths, pyinfra `--data` typing, `${` note
+
+
 ## Summary of the analysis
 
-All areas of `PLAN_OPTIMIZE.md` are now analysed; every finding has a fix checklist, none of the fixes is started. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
-Suggested order: (1) H1 and M1/M2 together (what a config file may do and how big it may be); (2) the T1 tests, then security finding 1 together with D1; (3) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts); (4) the dependency and documentation items; (5) performance items P1-P3 once real task durations are collected.
+All areas of `PLAN_OPTIMIZE.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; none of the fixes is started. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
+Suggested order: (1) H1 and M1/M2 together (what a config file may do and how big it may be); (2) the T1 tests, then security finding 1 together with D1; (3) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts), and U1/U2 (which host the SSH paths really reach); (4) the dependency and documentation items, with U3-U5; (5) performance items P1-P3 once real task durations are collected.
