@@ -596,5 +596,89 @@ Until the fixes land, the text should say what is true (or the code should be fi
 - [ ] DA7 "Limits and guarantees" section
 
 
+## Performance pass (done)
+
+Method: unit-side measurements with the repo's fakes (request counts, import time, startup, a micro-benchmark of `_Stream.feed`) and two real end-to-end runs through `docker/e2e-alpine.sh`, one with KVM and one without (`--software`).
+The e2e runs were done at the owner's explicit request for this pass; AGENTS.md otherwise forbids agents to run them.
+To run them I used a copy of the script in `/tmp` that differs from `docker/e2e-alpine.sh` only by dropping `set -x` (it would print the API token and the private key as `docker run -e` arguments) and `-it` (no terminal here); the no-KVM copy also skipped the `--device /dev/kvm` option. Both logs were checked and contain no token or key text. The repo script was not changed.
+Host: 16 CPUs, 31 GB RAM, rootless podman, lab image on local disk. One run per mode, so numbers are indicative, not statistics.
+
+### Measured results
+
+**End to end** (`pytest --end-to-end-only --durations=...`; the same 166 tests are selected, a different number skips itself):
+
+| | KVM | no KVM (`--software`) | ratio |
+| --- | --- | --- | --- |
+| wall time | 534.9 s (8 min 55 s) | 1896.4 s (31 min 36 s) | 3.5x |
+| passed / skipped | 163 / 3 | 156 / 10 | |
+| `check --prepare-e2e` boot + check + shutdown | 23.4 s | 77.7 s | 3.3x |
+| first lab-dependent setup (VM boot) | 13.9 s | 75.3 s | 5.4x |
+
+- Per test (23 tests are in both top-lists): median slow-down 5.7x, from 1.1x to 9.7x.
+- Tests that boot a CT (bootstrap, power, configure) are the slowest in both modes: `a_chroot_script_is_snapshotted...` 11.3 s -> 110.1 s (9.7x), `nested_bootstrap_snapshots...` 9.2 s -> 86.4 s (9.4x), `every_bootstrap_script_has_its_own_snapshot` 9.1 s -> 71.5 s (7.9x).
+- Tests that only plan and apply configuration (API calls, no guest boot) slow down only 1.7x-2.1x (`every_layer_of_a_ct_can_be_picked` 37.0 s -> 62.7 s, `atomic_snapshots_each_step...` 29.2 s -> 61.3 s). So the tool's own API work is not what the emulation slows down; booting guests is.
+- With KVM the slowest test takes 37 s; the 8 slowest tests (all in `test_lab_hcl_parts`, `test_lab_snapshots`, `test_lab_command_paths`) are about 40% of the summed call time.
+- Teardown (destroying CTs, shutting down the guest) is a sizeable share: in the KVM top 40, teardown phases add 76 s against 398 s of call time (setup 14 s); in software mode single teardowns reach 25 s.
+- Nothing failed in either mode. The e2e-only run left no changes in the working tree (`git status` shows only `PLAN_OPTIMIZE.md`).
+
+**Unit side**
+
+| measurement | result |
+| --- | --- |
+| unit suite (`pytest --no-cov`) | 4291 passed, 166 skipped in 30.9 s; the slowest test takes 1.0 s |
+| start of the CLI (`proxmox version`, `--help`) | about 112-116 ms, against 10 ms for a bare interpreter |
+| `ct validate tests/ct/snippet.hcl` / `vm validate` | 158 ms / 153 ms |
+| `import proxmox.cli` | 86-110 ms, 301 modules; `hcl2` (with `lark`) 42 ms and `dotenv` 18 ms are loaded at import |
+| a command that connects (adds `proxmoxer`, `requests`, `paramiko`) | +87 ms (197 ms in total); the network libraries are not loaded by offline commands (the lazy-import rule holds) |
+| `ct plan`, existing CT | 6 sequential GETs: `cluster/resources`, `config`, firewall `ipset`, `options`, `rules`, `aliases` |
+| `ct plan`, CT with changes | 8 GETs (adds `nodes/<n>/network`, `cluster/firewall/groups` for the checks) |
+| `ct plan`, new CT | 6 GETs (resources, `nodes`, `storage`, storage content, `network`, firewall groups) |
+| `vm plan`, existing VM | 6 GETs |
+| `ct show` | 6 GETs; `ct list` 1 GET |
+| `ct apply`, 6 steps (one round) | atomic snapshots: about 40 requests, 18 of them writes (6 changes + 6 snapshot creates + 6 snapshot deletes); `--snapshots off`: about 26 requests, 6 writes. These are the counts of the fake, which returns no task IDs, so the 12 snapshot tasks and their polling are not in the numbers |
+| `_Stream.feed` with newlines | 58 ms for 32 MiB |
+| `_Stream.feed` with no newline at all | 181 ms for 32 MiB (the `rfind` over the whole buffer is real, but small) |
+
+### P1. Each guarded step costs two extra Proxmox tasks and polling, and the polling schedule overshoots (medium)
+- With the default `--snapshots atomic`, every step of an apply creates a snapshot and deletes it again. Both are Proxmox tasks the tool waits for, so a plan with N steps waits for 3N tasks instead of N, plus one extra config read per config step (`_with_fresh_digest`).
+- `tasks.Timing.intervals` looks at the status at 0, 0.25, 0.75, 1.75, 3.75 s and then every 2 s. This is a model (I have no measured task durations, see below): a task that takes 0.8 s is noticed at 1.75 s (0.95 s lost), one that takes 2.0 s at 3.75 s (1.75 s lost). If a snapshot task takes about 1 s, the 12 snapshot waits of a 6-step plan lose about 9 s of 21 s.
+- Fix options: poll at a flat 0.5 s for the first few seconds (the cost is a few more cheap GETs), and add jitter-free `exitstatus` shortcuts where the POST already returns the result. Check the real durations first (P5).
+- Do not remove the snapshots; the safety is the point. Batch only where C1's fix allows it (one snapshot for all steps is what `nested` does).
+
+### P2. Plan reads are sequential (low-medium)
+- `ct plan` of an existing CT does 6-8 GETs one after the other; firewall `ipset`, `options`, `rules` and `aliases` are independent and could be read together (4 in parallel instead of in sequence). A 20 ms round trip to a node makes 6 reads about 120 ms; over a VPN or to a remote node the plan is noticeably slower than needed.
+- `apply` reads the whole state again at the start (`_verified_plan`), after every round, and at the end (`apply_plan` re-plans to confirm). The first-round counts above show the 6-GET read set 3 times for one apply.
+- Fix: a small thread pool or `concurrent.futures` for the independent firewall reads, or cache the node-wide lists (`nodes`, `storage`, `network`, `firewall/groups`) within one command: they are read again by the checks of each plan.
+- Caveat: the fake cannot show real latency. I did not measure the round trip to the lab; the e2e API runs on localhost.
+
+### P3. Offline commands still pay for `hcl2`, `lark` and `dotenv` (low)
+- `proxmox version` and `--help` take 112-116 ms, of which about 60 ms is `hcl2` + `lark` + `dotenv`, loaded at import although only validate, plan and apply parse HCL. `--help` and `version` do not need them.
+- Fix: `lazy import hcl2` and `dotenv` (PEP 810) like the network libraries; the test `test_importing_the_cli_loads_no_network_library` can then also name `hcl2`. Gain: about 60 ms per `version`/`--help`/`ct list` call, which matters in shell completion or scripts that call the tool in a loop; it does not matter for a plan or apply.
+
+### P4. The e2e suite spends most of its time booting and destroying CTs (low; developer experience)
+- 31 min 36 s without KVM, 8 min 55 s with. Tests that boot a CT are 5-10x slower without KVM.
+- AGENTS.md already shares CTs between tests in software mode. The next savings are in teardown (destroying CTs one by one) and in the three snapshot tests that each build a CT with the same options (`test_lab_snapshots.py`).
+- A test that is `(skipped)` in one mode and not in the other is run once per mode in CI; that is intended.
+
+### P5. Nothing in the tool measures its own waits (low)
+- There is no per-command timing in the output or in the debug log except `task %s finished (%.2f s)` in `wait_for_task`. The task durations that P1 depends on are therefore not available from the e2e runs.
+- Cheapest way to get them: run an e2e test with `--debug --log-file` (this shows every API request with its time and the task durations); I did not add or run such a test, because AGENTS.md forbids more e2e runs than the owner asked for here.
+- Fix: log API request durations at debug level in `pve.LoggedApi` and a summary line (requests, time in API, time waiting) at the end of `apply`.
+
+### P6. Items checked and found fine
+- Plan building: CPU time is a few milliseconds in-process (6-47 ms for a full plan with the fake, the first call includes imports).
+- The unit suite takes 31 s for 4,291 tests; no single test takes more than 1 s (the longest checks a real lock timeout).
+- `_Stream.feed` is quadratic without newlines but 181 ms for 32 MiB makes that irrelevant; the earlier note in security finding 5 should be read as a memory concern (see the memory pass), not a speed one.
+- The lazy-import rule works: offline commands do not load `requests`, `paramiko`, `proxmoxer` or `msgpack`.
+- Task polling starts early (0.25 s) and backs off, and `wait_for_task` has a task timeout (1,800 s default).
+
+### Fix checklist (not started)
+- [ ] P1 polling schedule (after measuring real task durations) and snapshot task count
+- [ ] P2 parallel firewall reads, shared node-wide lists
+- [ ] P3 `lazy import` of `hcl2` and `dotenv`
+- [ ] P4 faster e2e teardown, shared CTs in the snapshot tests
+- [ ] P5 request timing at debug level and a summary line
+
+
 ## Still to analyse
-Performance, memory.
+Memory.
