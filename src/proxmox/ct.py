@@ -6,20 +6,20 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeGuard
 
-import hcl2
-from hcl2.utils import SerializationOptions
-from lark.exceptions import LarkError
+lazy import hcl2
+lazy from hcl2.utils import SerializationOptions
+lazy from lark.exceptions import LarkError
 
 from proxmox import schema
 from proxmox.config import ConfigError
 from proxmox.ct_validation import validate_ct_config
 
-_HCL_OPTIONS = SerializationOptions(
-    strip_string_quotes=True,
-    with_comments=False,
-    with_meta=False,
-    preserve_heredocs=False,
-)
+
+def _hcl_options() -> SerializationOptions:
+    """How python-hcl2 returns a file (built when a file is parsed: the parser is imported lazily)."""
+    return SerializationOptions(strip_string_quotes=True, with_comments=False, with_meta=False, preserve_heredocs=False)
+
+
 _BLOCK_MARKER = "__is_block__"
 # Limits on what a definition may be (a definition is a few KiB; the samples are the largest real examples):
 MAX_CONFIG_BYTES = 1024 * 1024  # one file, read before it is parsed
@@ -193,7 +193,7 @@ def _parse(path: Path, content: bytes) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise ConfigError(f"invalid HCL2 in {path}: the file is not UTF-8 text") from exc
     try:
-        data = hcl2.loads(text, serialization_options=_HCL_OPTIONS)
+        data = hcl2.loads(text, serialization_options=_hcl_options())
     except LarkError as exc:
         raise ConfigError(f"invalid HCL2 in {path}: {_position(exc)}") from exc
     if _count_values(data) > MAX_CONFIG_VALUES:

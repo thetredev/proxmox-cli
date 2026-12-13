@@ -688,9 +688,9 @@ Host: 16 CPUs, 31 GB RAM, rootless podman, lab image on local disk. One run per 
 - Task polling starts early (0.25 s) and backs off, and `wait_for_task` has a task timeout (1,800 s default).
 
 ### Fix checklist (not started)
-- [ ] P1 polling schedule (after measuring real task durations) and snapshot task count
-- [ ] P2 parallel firewall reads, shared node-wide lists
-- [ ] P3 `lazy import` of `hcl2` and `dotenv`
+- [x] P1 polling schedule: 0.25 s pauses for the first 2 s (was 0.25, 0.5, 1, 2 s: a task that ended at 0.8 s was seen at 1.75 s), 0.5 s until 10 s, then doubling to the 2 s cap. Costs more cheap GETs in the first 10 s of a wait; a task that ends after 10 s is seen up to 2 s late, as before. Not done: fewer snapshot tasks (kept on purpose: the safety is the point); real task durations are still unmeasured (P5). Tests: `test_tasks.py` (the schedule, the lock wait).
+- [x] P2 the four firewall lists (options, rules, aliases, IP sets) are read at the same time, on `FIREWALL_READS` = 4 threads (`ct_state._read_firewall`); the IP set details follow their list. Tests: `test_ct_state.py` (a barrier shows the four reads overlap; a failed read raises). Risk to check on a real node: the threads share one proxmoxer client and its requests session; only GETs run there, and requests sessions are generally fine for that, but this is not proven. Not done: the node-wide lists (`nodes`, `storage`, `network`, firewall groups) are still read once per check.
+- [x] P3 `hcl2` (with `lark`) and `dotenv` are `lazy import`s; `--help`, `version` and `import proxmox.cli` load neither. `import proxmox.cli` went from about 86-110 ms to about 81 ms in a measurement of 7 runs (median), so the gain is small. Tests: `test_cli.py`.
 - [ ] P4 faster e2e teardown, shared CTs in the snapshot tests
 - [ ] P5 a summary line (requests, time in API, time waiting); collect real task durations with `-v --log-file` first
 

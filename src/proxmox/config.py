@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from dotenv import dotenv_values
+lazy from dotenv import dotenv_values
 
 log = logging.getLogger(__name__)
 

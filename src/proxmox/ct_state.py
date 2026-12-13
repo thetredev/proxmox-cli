@@ -1,6 +1,7 @@
 """Reading the current state of guests (containers, and virtual machines as far as they are listed)
 through the Proxmox API (read-only), and the API paths of a guest (``guest_path``)."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
@@ -66,6 +67,9 @@ class GuestStatus(StrEnum):
 
     RUNNING = "running"
     STOPPED = "stopped"
+
+
+FIREWALL_READS = 4  # the firewall's lists (options, rules, aliases, IP sets) are read at the same time
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,13 +194,22 @@ class PveReader:
         return CurrentCt(guest, canonical, slots, config.get("digest"), digests)
 
     def _read_firewall(self, base: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The firewall in canonical form, and the digests Proxmox gave its objects."""
-        ipsets = {}
-        for entry in self.get(f"{base}/ipset") or []:
-            ipsets[entry["name"]] = (entry, self.get(f"{base}/ipset/{entry['name']}") or [])
-        options = self.get(f"{base}/options") or {}
-        rules = self.get(f"{base}/rules") or []
-        aliases = self.get(f"{base}/aliases") or []
+        """The firewall in canonical form, and the digests Proxmox gave its objects.
+
+        The four lists are independent, so they are read at the same time (``FIREWALL_READS`` threads); the details
+        of each IP set come after its list. A failed read raises the error of that read.
+        """
+        with ThreadPoolExecutor(max_workers=FIREWALL_READS) as pool:
+            ipset_list = pool.submit(self.get, f"{base}/ipset")
+            options_read = pool.submit(self.get, f"{base}/options")
+            rules_read = pool.submit(self.get, f"{base}/rules")
+            aliases_read = pool.submit(self.get, f"{base}/aliases")
+            entries = ipset_list.result() or []
+            details = {entry["name"]: pool.submit(self.get, f"{base}/ipset/{entry['name']}") for entry in entries}
+            ipsets = {entry["name"]: (entry, details[entry["name"]].result() or []) for entry in entries}
+            options = options_read.result() or {}
+            rules = rules_read.result() or []
+            aliases = aliases_read.result() or []
         return firewall_from_api(options, rules, aliases, ipsets), firewall_digests(options, rules, aliases, ipsets)
 
 

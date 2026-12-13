@@ -1,3 +1,6 @@
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from fake_pve import FakeApi, alma_responses, alma_shell, forbidden
@@ -117,6 +120,45 @@ def test_read_ct_lets_api_errors_through():
 
     with pytest.raises(Exception, match="403 Forbidden"):
         PveReader(FakeApi(responses)).read_ct(ALMA, with_firewall=False)
+
+
+FIREWALL_LISTS = ("firewall/options", "firewall/rules", "firewall/aliases", "firewall/ipset")
+
+
+class Lists:
+    """A FakeApi in which the four firewall lists wait for each other: they only finish if they run at the same time."""
+
+    def __init__(self, responses):
+        self.inner = FakeApi(responses)
+        self.barrier = threading.Barrier(len(FIREWALL_LISTS), timeout=5)  # BrokenBarrierError if one is read alone
+        self.threads: set[int] = set()
+
+    def __call__(self, path):
+        resource = self.inner(path)
+        if not path.endswith(FIREWALL_LISTS):
+            return resource
+        return SimpleNamespace(get=lambda **params: self._wait_then(resource, params))
+
+    def _wait_then(self, resource, params):
+        self.threads.add(threading.get_ident())
+        self.barrier.wait()
+        return resource.get(**params)
+
+
+def test_the_firewall_lists_are_read_at_the_same_time():
+    api = Lists(alma_responses())
+
+    PveReader(api).read_ct(ALMA, with_firewall=True)
+
+    assert len(api.threads) == 4  # one thread per list, all of them waiting at the barrier
+
+
+def test_a_failed_firewall_read_raises_its_error():
+    responses = alma_responses()
+    responses["nodes/pve/lxc/100/firewall/rules"] = forbidden("rules")
+
+    with pytest.raises(Exception, match="403 Forbidden"):
+        PveReader(FakeApi(responses)).read_ct(ALMA, with_firewall=True)
 
 
 def test_a_ct_without_a_digest():

@@ -4,6 +4,8 @@ Proxmox refuses such a call before it does anything, so repeating it cannot repe
 the test moves (``Timing``), so no test sleeps.
 """
 
+import itertools
+
 import pytest
 from proxmoxer import ResourceException
 
@@ -47,7 +49,7 @@ def test_a_call_refused_for_a_lock_is_made_once_the_lock_has_gone():
 
     # refused; the lock is read (still there), paused, read, paused, read (gone); then the call is made again
     assert [method for method, *_ in api.requests] == ["PUT", "GET", "GET", "GET", "PUT"]
-    assert clock.sleeps == [0.25, 0.5]
+    assert clock.sleeps == [0.25, 0.25]  # the short pauses of the first seconds
 
 
 def test_a_lock_that_never_goes_is_an_error_after_the_lock_timeout_and_nothing_is_changed():
@@ -136,3 +138,13 @@ def test_a_refusal_without_a_lock_has_no_holder():
 )
 def test_the_config_of_the_guest_a_call_is_about(path, config):
     assert tasks._guest_config(path) == config
+
+
+def test_the_pauses_between_looks_are_short_first_and_then_double_up_to_the_longest():
+    # P1: 0.25 s for 2 s (a task of up to a second or two is seen soon), 0.5 s until 10 s, then 1, 2, 2 ...
+    pauses = list(itertools.islice(Timing(poll_interval=2.0).intervals(), 8 + 16 + 4))
+
+    assert pauses[:8] == [0.25] * 8
+    assert pauses[8:24] == [0.5] * 16
+    assert pauses[24:] == [1.0, 2.0, 2.0, 2.0]
+    assert list(itertools.islice(Timing(poll_interval=0.1).intervals(), 3)) == [0.1, 0.1, 0.1]  # capped

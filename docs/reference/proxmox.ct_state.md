@@ -7,6 +7,10 @@ Source: `proxmox/ct_state.py`
 Reading the current state of guests (containers, and virtual machines as far as they are listed)
 through the Proxmox API (read-only), and the API paths of a guest (`guest_path`).
 
+## Constants
+
+- `FIREWALL_READS`
+
 ## Public
 
 ### class `GuestKind`
@@ -252,6 +256,9 @@ def _read_firewall(self, base: str) -> tuple[dict[str, Any], dict[str, Any]]
 ```
 
 The firewall in canonical form, and the digests Proxmox gave its objects.
+
+The four lists are independent, so they are read at the same time (`FIREWALL_READS` threads); the details
+of each IP set come after its list. A failed read raises the error of that read.
 
 ### `does_not_exist`
 

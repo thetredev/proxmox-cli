@@ -176,7 +176,7 @@ def test_a_ct_that_takes_a_moment_to_disappear_is_waited_for():
     sleeps: list[float] = []
 
     assert run(api, timing=Timing(sleep=sleeps.append))[-1] == "CT 100 - alma is destroyed."
-    assert sleeps == [0.25, 0.5]
+    assert sleeps == [0.25, 0.25]  # the short pauses of the first seconds
 
 
 def test_a_404_also_means_the_ct_is_gone():

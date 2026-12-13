@@ -91,6 +91,14 @@ changes only the keys it sets, so `cpu { cores = 2 }` keeps the other `cpu` opti
 
 ## Internal
 
+### `_hcl_options`
+
+```python
+def _hcl_options() -> SerializationOptions
+```
+
+How python-hcl2 returns a file (built when a file is parsed: the parser is imported lazily).
+
 ### `_digest`
 
 ```python

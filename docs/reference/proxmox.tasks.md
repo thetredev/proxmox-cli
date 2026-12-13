@@ -18,6 +18,9 @@ Every wait takes a `Timing`: the clock and the pause are injectable, so tests ne
 - `DEFAULT_TASK_TIMEOUT`
 - `DEFAULT_POLL_INTERVAL`
 - `FIRST_POLL_INTERVAL`
+- `FLAT_POLL_UNTIL`
+- `SHORT_POLL_UNTIL`
+- `SHORT_POLL_INTERVAL`
 - `MAX_POLL_ERRORS`
 - `DEFAULT_LOCK_TIMEOUT`
 - `MAX_LOCK_RETRIES`
@@ -89,7 +92,8 @@ How long to wait and how: the clock and the pause are injectable (tests never sl
 def intervals(self) -> Iterator[float]
 ```
 
-The pauses between looks: short at first, doubling up to `poll_interval`.
+The pauses between looks: `FIRST_POLL_INTERVAL` until `FLAT_POLL_UNTIL` seconds have passed,
+`SHORT_POLL_INTERVAL` until `SHORT_POLL_UNTIL`, then doubling up to `poll_interval`.
 
 ### `is_upid`
 

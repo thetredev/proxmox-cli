@@ -310,9 +310,9 @@ def test_every_parser_documents_the_global_options():
 HEAVY = ("paramiko", "requests", "proxmoxer", "msgpack")
 
 
-def loaded_after(code: str) -> list[str]:
-    """The heavy modules a fresh interpreter has loaded after running ``code``."""
-    probe = f"import sys\n{code}\nprint('LOADED=' + ','.join(m for m in {HEAVY!r} if m in sys.modules))"
+def loaded_after(code: str, names: tuple[str, ...] = HEAVY) -> list[str]:
+    """The modules of ``names`` a fresh interpreter has loaded after running ``code``."""
+    probe = f"import sys\n{code}\nprint('LOADED=' + ','.join(m for m in {names!r} if m in sys.modules))"
     result = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, check=True)
     (line,) = [line for line in result.stdout.splitlines() if line.startswith("LOADED=")]
     return [name for name in line.removeprefix("LOADED=").split(",") if name]
@@ -320,6 +320,19 @@ def loaded_after(code: str) -> list[str]:
 
 def test_importing_the_cli_loads_no_network_library():
     assert loaded_after("import proxmox.cli") == []
+
+
+def test_importing_the_cli_and_showing_help_load_no_hcl_or_dotenv_parser():
+    # P3: only the commands that read a definition or a .env load the HCL parser and dotenv
+    parsers = ("hcl2", "lark", "dotenv")
+
+    assert loaded_after("import proxmox.cli", parsers) == []
+    assert (
+        loaded_after("from proxmox.cli import main\ntry:\n    main(['version'])\nexcept SystemExit:\n    pass", parsers)
+        == []
+    )
+    assert loaded_after("import proxmox.ct, proxmox.config", parsers) == []  # imported, but not used yet
+    assert "hcl2" in loaded_after("from proxmox import ct\nct._hcl_options()\nct.hcl2.loads('x = 1')", parsers)
 
 
 def test_json_and_help_load_no_network_library(tmp_path):

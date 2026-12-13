@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 DEFAULT_TASK_TIMEOUT = 1800.0  # seconds; creating a CT from a large template can take a while
 DEFAULT_POLL_INTERVAL = 2.0  # the longest pause between two looks
 FIRST_POLL_INTERVAL = 0.25  # most tasks end within a second: look early, then less often
+FLAT_POLL_UNTIL = 2.0  # seconds: the first looks are FIRST_POLL_INTERVAL apart, so a short task is noticed soon
+SHORT_POLL_UNTIL = 10.0  # seconds: then SHORT_POLL_INTERVAL apart, before the pauses double up to the longest one
+SHORT_POLL_INTERVAL = 0.5
 MAX_POLL_ERRORS = 5  # failed looks at a task, one after the other, before the wait gives up (the task goes on)
 DEFAULT_LOCK_TIMEOUT = 600.0  # seconds a guest may stay locked (a backup, a snapshot) before a call gives up
 MAX_LOCK_RETRIES = 3  # calls refused because of a lock that is then gone are made again, this many times at most
@@ -70,11 +73,19 @@ class Timing:
     monotonic: Callable[[], float] = time.monotonic
 
     def intervals(self) -> Iterator[float]:
-        """The pauses between looks: short at first, doubling up to ``poll_interval``."""
-        interval = min(FIRST_POLL_INTERVAL, self.poll_interval)
+        """The pauses between looks: ``FIRST_POLL_INTERVAL`` until ``FLAT_POLL_UNTIL`` seconds have passed,
+        ``SHORT_POLL_INTERVAL`` until ``SHORT_POLL_UNTIL``, then doubling up to ``poll_interval``."""
+        elapsed, doubling = 0.0, 1.0
         while True:
-            yield interval
-            interval = min(interval * 2, self.poll_interval)
+            if elapsed < FLAT_POLL_UNTIL:
+                pause = FIRST_POLL_INTERVAL
+            elif elapsed < SHORT_POLL_UNTIL:
+                pause = SHORT_POLL_INTERVAL
+            else:
+                pause, doubling = doubling, min(doubling * 2, self.poll_interval)
+            pause = min(pause, self.poll_interval)
+            yield pause
+            elapsed += pause
 
 
 DEFAULT_TIMING = Timing()
