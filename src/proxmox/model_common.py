@@ -2,14 +2,15 @@
 
 Sizes, values as the API returns them (``api_bool``, ``from_api``, property strings, ``read_options`` by
 the schema's API names and kinds), the defaults and reset tables of a schema table, and the diff
-primitives (``compare``, ``compare_mapping``, ``compare_collection``, ``reset``). ``ct_model`` and
-``firewall`` are built from them.
+primitives (``compare``, ``compare_mapping``, ``compare_collection``, ``reset``), and the steps that
+``canonicalize`` and ``config_from_api`` share (``canonical_scalars``, ``canonical_blocks``, ``labelled``,
+``read_scalars``). ``ct_model``, ``vm_model`` and ``firewall`` are built from them.
 """
 
 import copy
 import ipaddress
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from proxmox import schema
@@ -133,6 +134,32 @@ def read_options(props: Mapping[str, Any], options: Iterable[Option], *, skip: I
         for option in options
         if option.api is not None and option.api in props and option.name not in skipped
     }
+
+
+def read_scalars(api: Mapping[str, Any], options: Iterable[Option]) -> dict[str, Any]:
+    """The options a live guest's config sets, in the canonical form (a description without trailing whitespace)."""
+    out = read_options(api, options)
+    if "description" in out:
+        out["description"] = str(out["description"]).rstrip()
+    return out
+
+
+def canonical_scalars(config: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:
+    """The options of ``keys`` that a configuration sets, copied (a description without trailing whitespace)."""
+    out = {key: copy.deepcopy(config[key]) for key in keys if key in config}
+    if "description" in out:
+        out["description"] = out["description"].rstrip()
+    return out
+
+
+def canonical_blocks(config: Mapping[str, Any], names: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """The single-section blocks of ``names`` that a configuration has: the body of the one section, copied."""
+    return {name: dict(config[name][0]) for name in names if name in config}
+
+
+def labelled(items: Iterable[Mapping[str, Any]], convert: Callable[[Mapping[str, Any]], Any]) -> dict[str, Any]:
+    """A collection of labelled items (each a mapping of one label to its body) by label, each body converted."""
+    return {label: convert(body) for item in items for label, body in item.items()}
 
 
 # --- the diff --------------------------------------------------------------------------

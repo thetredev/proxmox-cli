@@ -345,7 +345,13 @@ def test_a_snapshot_that_failed_but_is_there_stays_named():
     listed = [{"name": FIRST, "snaptime": 1}, {"name": "current"}]
     snapshots, _, _ = make(responses={f"POST {SNAP}": ResourceException(500, "E", "late"), SNAP: listed})
 
-    with pytest.raises(ApplyError), snapshots.around("x"):
+    with (
+        pytest.raises(
+            ApplyError,
+            match=r"cannot take snapshot proxmox-20270115-080000-abcdef-1 of CT 100: 500 E: late",
+        ),
+        snapshots.around("x"),
+    ):
         pass
 
     assert snapshots.kept == [FIRST]
@@ -354,7 +360,13 @@ def test_a_snapshot_that_failed_but_is_there_stays_named():
 def test_a_snapshot_that_failed_and_cannot_be_looked_for_stays_named():
     snapshots, _, _ = make(responses={f"POST {SNAP}": ResourceException(500, "E", "late"), SNAP: forbidden()})
 
-    with pytest.raises(ApplyError), snapshots.around("x"):
+    with (
+        pytest.raises(
+            ApplyError,
+            match=r"cannot take snapshot proxmox-20270115-080000-abcdef-1 of CT 100: 500 E: late",
+        ),
+        snapshots.around("x"),
+    ):
         pass
 
     assert snapshots.kept == [FIRST]

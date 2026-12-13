@@ -268,7 +268,7 @@ def _options_note(args: argparse.Namespace) -> list[str]:
 def _live_definition(args: argparse.Namespace, reporter: Reporter) -> tuple[Guest, Rendered]:
     """The CT or VM of ``args.guest`` as HCL2 text; what could not be read or written is reported as a warning."""
     kind = _kind(args)
-    node = connect(Settings.from_env(), with_shell=kind.kind == KIND_CT)  # only a CT's raw lxc options need SSH
+    node = connect(Settings.from_env(), with_shell=kind.capabilities.raw_options)  # raw lxc options are read over SSH
     reader = PveReader(node.client, node.shell)
     guest = _the_guest(args, reader)
     with_lxc = node.shell is not None
@@ -280,7 +280,7 @@ def _live_definition(args: argparse.Namespace, reporter: Reporter) -> tuple[Gues
             "VM.Audit?): it is not in the definition"
         )
         current = kind.read_current(reader, guest, with_firewall=False, with_lxc=with_lxc)
-    if kind.kind == KIND_CT and not with_lxc:
+    if kind.capabilities.raw_options and not with_lxc:
         reporter("warning: raw lxc options are not in the definition: they are read over SSH (set PROXMOX_SSH_PUBKEY)")
     command = GuestKind(guest.kind).command
     missing = (

@@ -161,14 +161,17 @@ def test_check_infra_dir_rejects_a_file(infra):
 
 
 def test_check_infra_dir_rejects_a_missing_directory(tmp_path):
-    with pytest.raises(ConfigError) as error:
+    with pytest.raises(ConfigError, match="is not a directory") as error:
         check_infra_dir(tmp_path / "missing")
     assert str(error.value) == f"{tmp_path / 'missing'} is not a directory"
 
 
 def test_check_infra_dir_needs_a_deploy_file(infra):
     (infra / DEPLOY_FILE).unlink()
-    with pytest.raises(ConfigError) as error:
+    with pytest.raises(
+        ConfigError,
+        match=r"no deploy\.py in",
+    ) as error:
         check_infra_dir(infra)
     assert str(error.value) == f"no deploy.py in {infra.resolve()}"
 
@@ -228,13 +231,16 @@ def test_find_ct_by_id_wins_over_the_hostname():
 
 
 def test_find_ct_rejects_the_id_of_a_vm():
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(
+        PlanError,
+        match=r"ID 101 belongs to a virtual machine \(vm\), not a CT",
+    ) as error:
         find_ct(reader(), vmid=101, hostname=None, node=None)
     assert str(error.value) == "ID 101 belongs to a virtual machine (vm), not a CT"
 
 
 def test_find_ct_rejects_an_unknown_id():
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(PlanError, match=r"CT 999 does not exist") as error:
         find_ct(reader(), vmid=999, hostname=None, node=None)
     assert str(error.value) == "CT 999 does not exist"
 
@@ -244,19 +250,22 @@ def test_find_ct_by_hostname_ignores_vms_of_the_same_name():
 
 
 def test_find_ct_by_an_unknown_hostname():
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(PlanError, match=r"no CT is named 'vm'") as error:
         find_ct(reader(), vmid=None, hostname="vm", node=None)
     assert str(error.value) == "no CT is named 'vm'"
 
 
 def test_find_ct_by_an_ambiguous_hostname():
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(
+        PlanError,
+        match=r"several CTs are named 'twin' \(IDs 102, 103\); use --id",
+    ) as error:
         find_ct(reader(), vmid=None, hostname="twin", node=None)
     assert str(error.value) == "several CTs are named 'twin' (IDs 102, 103); use --id"
 
 
 def test_find_ct_checks_the_node(tmp_path):
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(PlanError, match=r"CT 103 is on node 'pve2', but") as error:
         find_ct(reader(), vmid=103, hostname=None, node="pve", hcl_path=tmp_path / "ct.hcl")
     assert str(error.value) == f"CT 103 is on node 'pve2', but {tmp_path / 'ct.hcl'} says 'pve'"
     assert find_ct(reader(), vmid=103, hostname=None, node="pve2").vmid == 103
@@ -268,7 +277,7 @@ def test_find_ct_node_mismatch_without_a_path():
 
 
 def test_find_ct_needs_an_identity():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"find_ct needs vmid or hostname"):
         find_ct(reader(), vmid=None, hostname=None, node=None)
 
 
@@ -482,7 +491,7 @@ def test_a_refused_network_read_is_fatal_at_once(error):
     responses = online_responses()
     responses[INTERFACES] = error
     clock = Clock()
-    with pytest.raises(PlanError) as raised:
+    with pytest.raises(PlanError, match=r"cannot read the network of CT 100") as raised:
         wait(FakeApi(responses), clock=clock)
 
     assert str(raised.value).startswith("cannot read the network of CT 100: ")
@@ -495,7 +504,10 @@ def test_the_wait_times_out_with_the_last_reason():
     responses["cluster/resources"] = scripted(resources("stopped"), resources())
     responses[INTERFACES] = [LO, {"name": "eth0"}, {"name": "eth1"}]
     clock = Clock()
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(
+        PlanError,
+        match=r"CT 100 - alma is not running and online after 5 seconds: no interface",
+    ) as error:
         wait(FakeApi(responses), timeout=5, clock=clock)
 
     assert str(error.value) == (
@@ -520,7 +532,7 @@ def test_timeout_zero_looks_exactly_once():
 def test_a_ct_that_disappears_while_waiting():
     responses = online_responses()
     responses["cluster/resources"] = scripted(resources("stopped"), [])
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(PlanError, match=r"CT 100 no longer exists") as error:
         wait(FakeApi(responses))
     assert str(error.value) == "CT 100 no longer exists"
 
@@ -569,7 +581,7 @@ def test_the_probe_counts_the_hosts(infra, stdout, expected):
 def test_a_crashing_probe_is_an_error(infra):
     path = write_inventory(infra, "hosts = [\n")
     probe = Probe(returncode=1, stdout="", stderr="Traceback ...\nSyntaxError: '[' was never closed\n")
-    with pytest.raises(ConfigError) as error:
+    with pytest.raises(ConfigError, match=r"cannot read the inventory") as error:
         inventory_has_hosts(infra, run=probe)
     assert str(error.value) == f"cannot read the inventory {path}: SyntaxError: '[' was never closed"
 
@@ -755,7 +767,7 @@ def test_argv_uses_ct_id_for_unusable_hostnames(infra):
 
 
 def test_the_generated_inventory_needs_an_address(infra):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"the generated inventory for"):
         build_argv(
             infra=infra,
             target=Target(ALMA, None),
@@ -948,7 +960,10 @@ def test_configure_takes_the_address_from_the_wait(infra):
 def test_configure_without_a_network_needs_an_address(infra):
     api = FakeApi({"cluster/resources": resources(), INTERFACES: [LO]})
     runner = Runner()
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(
+        PlanError,
+        match=r"CT 100 has no network interface, so there is no address to connect to",
+    ) as error:
         run_configure(infra, api, runner=runner, via="ssh")
     assert str(error.value) == (
         "CT 100 has no network interface, so there is no address to connect to (use --address or an inventory file)"
@@ -983,7 +998,10 @@ def test_configure_takes_the_hostname_from_the_ct_file(infra):
 
 
 def test_configure_needs_an_identity(infra):
-    with pytest.raises(PlanError) as error:
+    with pytest.raises(
+        PlanError,
+        match=r"nothing says which CT is meant: set vmid or hostname in the configuration file, or in",
+    ) as error:
         run_configure(infra, FakeApi(online_responses()), vmid=None)
     assert str(error.value) == (
         "nothing says which CT is meant: set vmid or hostname in the configuration file, or in "
@@ -1246,7 +1264,7 @@ def test_pct_needs_a_node_login(via):
 
 
 def test_an_unknown_connection_is_a_programming_error():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"unknown connection 'telnet'"):
         choose("telnet")
 
 
@@ -1302,7 +1320,7 @@ def test_argv_with_pct_exec(infra):
 
 
 def test_argv_with_pct_exec_needs_a_login(infra):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"pct exec for"):
         build_argv(
             infra=infra,
             target=Target(ALMA, None, VIA_PCT),

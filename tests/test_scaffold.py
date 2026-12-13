@@ -72,8 +72,9 @@ def test_the_arguments():
 
 
 def test_the_name_is_required():
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         parse_arguments(["ct", "init"])
+    assert raised.value.code == 2  # argparse: --name is required
 
 
 def test_init_creates_the_files_in_a_new_directory(tmp_path, capsys):

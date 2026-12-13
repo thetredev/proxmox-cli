@@ -645,7 +645,10 @@ def test_connect_with_public_key_uses_the_login(fake_paramiko, ssh_config):
 def test_the_agent_is_closed_after_the_login_even_if_it_fails(fake_paramiko, pubkey):
     fake_paramiko.connect_error = paramiko.AuthenticationException("denied")
 
-    with pytest.raises(ShellError):
+    with pytest.raises(
+        ShellError,
+        match=r"pve\.example\.invalid rejected the SSH key",
+    ):
         PublicKeySession("pve.example.invalid", "root", pubkey, 22, 5)
 
     assert FakeAgent.closed == 1 and FakeAgent.open_now == 0
@@ -654,7 +657,10 @@ def test_the_agent_is_closed_after_the_login_even_if_it_fails(fake_paramiko, pub
 def test_a_rejected_key_is_reported_with_its_fingerprint_and_what_the_server_said(fake_paramiko, pubkey):
     fake_paramiko.connect_error = paramiko.AuthenticationException("Authentication failed.")
 
-    with pytest.raises(ShellError) as error:
+    with pytest.raises(
+        ShellError,
+        match=r"pve\.example\.invalid rejected the SSH key",
+    ) as error:
         PublicKeySession("pve.example.invalid", "root", pubkey, 22, 5)
 
     expected = "SHA256:" + base64.b64encode(hashlib.sha256(BLOB).digest()).decode().rstrip("=")
@@ -666,7 +672,10 @@ def test_a_rejected_key_is_reported_with_its_fingerprint_and_what_the_server_sai
 def test_a_server_that_does_not_allow_keys_says_what_it_offers(fake_paramiko, pubkey):
     fake_paramiko.connect_error = paramiko.BadAuthenticationType("bad type", ["password", "keyboard-interactive"])
 
-    with pytest.raises(ShellError) as error:
+    with pytest.raises(
+        ShellError,
+        match=r"pve\.example\.invalid does not allow a login with a key as root: it",
+    ) as error:
         PublicKeySession("pve.example.invalid", "root", pubkey, 22, 5)
 
     assert str(error.value) == (

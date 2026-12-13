@@ -20,17 +20,19 @@ from typing import Any
 
 from proxmox import vm_schema as schema
 from proxmox.ct_model import Slots, canonical_network
-from proxmox.firewall import canonical_firewall, complete_firewall, diff_firewall
+from proxmox.firewall import canonical_firewall
+from proxmox.layout import Item, Layout, complete_layout, diff_layout
 from proxmox.model_common import (
-    compare,
-    compare_collection,
+    canonical_blocks,
+    canonical_scalars,
     compare_mapping,
     defaults_of,
     format_size,
+    labelled,
     parse_property_string,
     parse_size,
     read_options,
-    reset,
+    read_scalars,
     resets_of,
 )
 from proxmox.plan_model import OP_ADD, OP_REMOVE, Change
@@ -77,22 +79,15 @@ _NETWORK_KEY = re.compile(r"net[0-9]+")
 
 def canonicalize(config: Mapping[str, Any]) -> dict[str, Any]:
     """Convert a validated, parsed HCL config (see ``vm.load_vm_config``) to canonical form."""
-    out: dict[str, Any] = {}
-    for key in (*CREATE_ONLY_KEYS, *SCALAR_KEYS, *APPLY_ONLY_KEYS):
-        if key in config:
-            out[key] = copy.deepcopy(config[key])
-    if "description" in out:
-        out["description"] = out["description"].rstrip()
+    out = canonical_scalars(config, (*CREATE_ONLY_KEYS, *SCALAR_KEYS, *APPLY_ONLY_KEYS))
     for key in ("tags", "hotplug"):
         if key in out:
             out[key] = sorted(out[key])  # boot_order is the one list whose order matters
-    for name in BLOCK_KEYS:
-        if name in config:
-            out[name] = dict(config[name][0])
+    out.update(canonical_blocks(config, BLOCK_KEYS))
     if "disk" in config:
-        out["disks"] = {label: canonical_disk(body) for item in config["disk"] for label, body in item.items()}
+        out["disks"] = labelled(config["disk"], canonical_disk)
     if "network" in config:
-        out["networks"] = {label: canonical_network(body) for item in config["network"] for label, body in item.items()}
+        out["networks"] = labelled(config["network"], canonical_network)
     if "firewall" in config:
         out["firewall"] = canonical_firewall(config["firewall"][0])
     return out
@@ -159,10 +154,7 @@ def config_from_api(api: Mapping[str, Any]) -> tuple[dict[str, Any], Slots]:
 
     A VM has no slots to look up: a disk or network card is its own slot. The returned ``Slots`` is empty.
     """
-    out: dict[str, Any] = {}
-    out.update(read_options(api, SCALAR_OPTIONS.values()))
-    if "description" in out:
-        out["description"] = str(out["description"]).rstrip()
+    out: dict[str, Any] = read_scalars(api, SCALAR_OPTIONS.values())
     if str(api.get("hotplug")) == "0":  # hotplug turned off altogether
         out["hotplug"] = []
     if "boot" in api:
@@ -210,65 +202,50 @@ def complete_with_defaults(desired: Mapping[str, Any], current: Mapping[str, Any
     altogether: a block, or every disk, network card, firewall rule, alias and IP set.
     """
     out = copy.deepcopy(dict(desired))
-    reset(out, current, _RESET_SCALARS)
-    for block, resets in _RESET_BLOCKS.items():
-        wanted = out.get(block, {})
-        reset(wanted, current.get(block, {}), resets)
-        if wanted:
-            out[block] = wanted
-
-    for key, resets in _RESET_ITEMS.items():
-        if key not in out and current.get(key):
-            out[key] = {}  # none are wanted: all are removed
-        for label, body in out.get(key, {}).items():
-            reset(body, current.get(key, {}).get(label, {}), resets)
-
-    live_firewall = current.get("firewall")
-    if live_firewall is not None:
-        firewall = complete_firewall(out.get("firewall"), live_firewall)
-        if firewall:
-            out["firewall"] = firewall
+    complete_layout(out, current, _LAYOUT)
     return out
 
 
 def diff_config(desired: Mapping[str, Any], current: Mapping[str, Any], *, existing: bool) -> list[Change]:
     """The changes that bring ``current`` to ``desired`` (everything is an addition if new)."""
     changes: list[Change] = []
-    keys = SCALAR_KEYS if existing else (*CREATE_ONLY_KEYS, *SCALAR_KEYS)
-    for key in keys:
-        if key in desired:
-            default = _SCALAR_DEFAULTS.get(key, schema.MISSING) if existing else schema.MISSING
-            compare(changes, key, desired[key], current.get(key, default))
-
-    for block in BLOCK_KEYS:
-        if block in desired:
-            defaults = _BLOCK_DEFAULTS.get(block, {}) if existing else {}
-            compare_mapping(changes, block, desired[block], current.get(block, {}), defaults)
-
-    if "disks" in desired:
-        _diff_disks(changes, desired["disks"], current.get("disks", {}), existing)
-    if "networks" in desired:
-        defaults = _ITEM_DEFAULTS["network"] if existing else {}
-        compare_collection(changes, "network", desired["networks"], current.get("networks", {}), defaults)
-    if "firewall" in desired:
-        diff_firewall(changes, desired["firewall"], current.get("firewall", {}), existing)
+    diff_layout(changes, desired, current, existing=existing, layout=_LAYOUT)
     return changes
 
 
-def _diff_disks(
-    changes: list[Change], desired: Mapping[str, Mapping[str, Any]], current: Mapping[str, Any], existing: bool
+def _compare_disks(
+    changes: list[Change],
+    name: str,
+    desired: Mapping[str, Mapping[str, Any]],
+    current: Mapping[str, Any],
+    defaults: Mapping[str, Any],
 ) -> None:
     """Like ``compare_collection``, but what only matters when a disk is created is not compared with a disk."""
-    defaults = _ITEM_DEFAULTS["disk"] if existing else {}
     for label, item in desired.items():
         if label not in current:
-            changes.append(Change(f"disk[{label}]", OP_ADD, None, dict(item)))
+            changes.append(Change(f"{name}[{label}]", OP_ADD, None, dict(item)))
         else:
             kept = {key: value for key, value in item.items() if key not in _DISK_CREATE_ONLY}
-            compare_mapping(changes, f"disk[{label}]", kept, current[label], defaults)
+            compare_mapping(changes, f"{name}[{label}]", kept, current[label], defaults)
     for label, item in current.items():
         if label not in desired:
-            changes.append(Change(f"disk[{label}]", OP_REMOVE, dict(item), None))
+            changes.append(Change(f"{name}[{label}]", OP_REMOVE, dict(item), None))
+
+
+# the shape the generic loops of ``layout`` work with, in the order the changes are listed (D2)
+_LAYOUT = Layout(
+    scalars=SCALAR_KEYS,
+    create_only=CREATE_ONLY_KEYS,
+    scalar_defaults=_SCALAR_DEFAULTS,
+    scalar_resets=_RESET_SCALARS,
+    blocks=BLOCK_KEYS,
+    block_defaults=_BLOCK_DEFAULTS,
+    block_resets=_RESET_BLOCKS,
+    items=(
+        Item("disks", "disk", _ITEM_DEFAULTS["disk"], _RESET_ITEMS["disks"], compare=_compare_disks),
+        Item("networks", "network", _ITEM_DEFAULTS["network"], _RESET_ITEMS["networks"]),
+    ),
+)
 
 
 def reboot_note(path: str) -> str | None:

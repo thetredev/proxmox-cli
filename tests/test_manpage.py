@@ -159,8 +159,9 @@ def test_render_checks_lines():
 
 
 def test_the_help_lists_man_with_its_alias_on_a_line_of_its_own(capsys):
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         cli.main(["-h"])
+    assert raised.value.code == 0
     lines = capsys.readouterr().out.splitlines()
     position = next(i for i, line in enumerate(lines) if line.lstrip().startswith("man "))
     alias = next(i for i in range(position, len(lines)) if lines[i].strip() == "Alias: doc")

@@ -223,8 +223,9 @@ def test_every_vm_parser_lists_help_and_the_ct_only_options_are_absent():
     parser = build_parser()
     help_text = parser.format_help()
     assert "vm" in help_text
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         cli.main(["vm", "apply", "x", "--bootstrap"])
+    assert raised.value.code == 2  # argparse: an unknown option
 
 
 # --- list, show, import ----------------------------------------------------------------

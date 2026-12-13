@@ -37,6 +37,8 @@ def login(monkeypatch, tmp_path):
         ({"PROXMOX_VERIFY_SSL": "false", "PROXMOX_CA_BUNDLE": "/etc/hosts"}, "has no meaning with PROXMOX_VERIFY_SSL"),
         ({"PROXMOX_CA_BUNDLE": "/nonexistent/ca.pem"}, "is not a file"),
         ({"PROXMOX_USER": ""}, "missing required environment variables: PROXMOX_USER"),
+        ({"PROXMOX_API_TIMEOUT": "abc"}, "PROXMOX_API_TIMEOUT must be a number of seconds from 1 to 3600"),
+        ({"PROXMOX_API_TIMEOUT": "0"}, "PROXMOX_API_TIMEOUT must be a number of seconds from 1 to 3600"),
     ],
 )
 def test_a_wrong_login_variable_is_named_before_anything_is_sent(login, capsys, change, message):

@@ -10,7 +10,7 @@ Every wait takes a ``Timing``: the clock and the pause are injectable, so tests 
 import logging
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -117,6 +117,10 @@ def run_task(
         try:
             result = getattr(api(path), method.lower())(**(params or {}))
             break
+        except UnknownOutcome as exc:
+            state = _state_now(api, method, path, params)
+            text = f"{failure}: {exc}" if failure else str(exc)
+            raise ApplyError(f"{text}. {state}" if state else text) from exc
         except api_errors() as exc:
             holder = _lock_holder(exc)
             config = _guest_config(path)
@@ -128,6 +132,45 @@ def run_task(
     if is_upid(result):
         wait_for_task(api, result, timing)
     return result
+
+
+def _state_now(api: Api, method: str, path: str, params: dict[str, Any] | None) -> str:
+    """What one fresh read of the guest shows about a change that got no answer; "" when it shows nothing.
+
+    A settings write (``PUT .../config``) reports which of its settings the config already has, and a guest's
+    ``DELETE`` reports whether the guest is gone. Anything else, or a read that fails too, says nothing: the error
+    that was got stands.
+    """
+    try:
+        if method == "PUT" and path.endswith("/config"):
+            return _settings_now(api(path).get(), params or {})
+        found = _GUEST_PATH.fullmatch(path)
+        if method == "DELETE" and found:
+            api(f"{found.group(1)}/config").get()
+            return "The guest still exists."
+    except api_errors() as exc:
+        if method == "DELETE" and isinstance(exc, ResourceException) and exc.status_code == 404:
+            return "The guest no longer exists, so the delete took effect."
+        log.debug("could not read %s after the change got no answer: %s", path, exc)
+    return ""
+
+
+def _settings_now(config: Mapping[str, Any], params: Mapping[str, Any]) -> str:
+    """Which settings of a write the config has as written, and which it does not (or still has, for ``delete``)."""
+    wanted = {key: value for key, value in params.items() if key not in ("digest", "delete")}
+    differs = [key for key, value in wanted.items() if key not in config or _api_text(config[key]) != _api_text(value)]
+    still = [key for key in str(params.get("delete", "")).split(",") if key and key in config]
+    if not differs and not still:
+        return "Read again, every setting is as written: the change seems to have taken effect."
+    names = ", ".join(sorted([*differs, *still]))
+    return f"Read again, not as written: {names}. The change may still be pending or may not have happened."
+
+
+def _api_text(value: Any) -> str:
+    """A value as the node's config text has it (a flag is 1 or 0)."""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    return str(value)
 
 
 def _lock_holder(exc: Exception) -> str | None:

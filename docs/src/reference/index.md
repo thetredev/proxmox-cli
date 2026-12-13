@@ -29,6 +29,7 @@ The modules of `src/proxmox`.
 - [`proxmox.guest_types`](proxmox.guest_types.md): The kinds of guest this tool manages, each with the functions the generic modules call for it.
 - [`proxmox.interrupts`](proxmox.interrupts.md): Interrupts: Ctrl-C and the termination signals, handled the same way.
 - [`proxmox.lab`](proxmox.lab.md): The Proxmox lab VM: boot it with QEMU, wait until it answers, shut it down cleanly.
+- [`proxmox.layout`](proxmox.layout.md): The generic loops of a guest's configuration: diff it against the live guest, and complete it with resets.
 - [`proxmox.manpage`](proxmox.manpage.md): The manual pages, generated from the command line definition and `configs/*.hcl`.
 - [`proxmox.manual`](proxmox.manual.md): `proxmox man ... install`: put a manual page where `man` finds it.
 - [`proxmox.model_common`](proxmox.model_common.md): The parts of the canonical form that are not about one kind of guest.

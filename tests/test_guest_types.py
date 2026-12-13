@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from proxmox import (
@@ -17,8 +19,30 @@ from proxmox import (
     vm_validation,
 )
 from proxmox.ct_state import KIND_CT, KIND_VM, GuestKind, PveReader
-from proxmox.guest_types import CT_TYPE, GUEST_TYPES, VM_TYPE, UnmanagedKindError, guest_type
+from proxmox.guest_types import CT_TYPE, GUEST_TYPES, VM_TYPE, Capabilities, UnmanagedKindError, guest_type
 from proxmox.plan_model import GUEST_KINDS
+
+
+def test_a_ct_has_every_capability():
+    assert CT_TYPE.capabilities == Capabilities(
+        bootstrap=True, configure=True, selection=True, raw_options=True, removed_disks_destroyed=True
+    )
+
+
+def test_a_vm_has_no_capability_yet():
+    assert VM_TYPE.capabilities == Capabilities(
+        bootstrap=False, configure=False, selection=False, raw_options=False, removed_disks_destroyed=False
+    )
+
+
+def test_ping_is_offered_when_bootstrap_or_configure_is():
+    none = Capabilities(
+        bootstrap=False, configure=False, selection=False, raw_options=False, removed_disks_destroyed=False
+    )
+    assert not none.ping
+    assert replace(none, bootstrap=True).ping
+    assert replace(none, configure=True).ping
+    assert not replace(none, selection=True, raw_options=True, removed_disks_destroyed=True).ping
 
 
 def test_the_ct_type_is_made_of_the_ct_modules():

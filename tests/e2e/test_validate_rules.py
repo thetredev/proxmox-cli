@@ -42,6 +42,60 @@ RULES = [
     ("bootstrap {\n  internet {\n    timeout = 99999\n  }\n}", "timeout must be an integer between 0 and 86400"),
     ('lxc {\n  cgroup2 {\n    devices_allow = ["nonsense"]\n  }\n}', "rule must be a device rule like"),
     ('startup {\n  order = "first"\n}', "startup: order must be an integer at least 0"),
+    ('password_env = "PROXMOX_TOKEN_VALUE"', "must not name the PVE API token variable"),
+    ('devices = ["/dev/a", "/dev/a"]', "devices must not contain duplicates"),
+    ('devices = "/dev/fuse"', "devices must be a list of /dev/... paths"),
+    ("devices = [" + ", ".join(f'"/dev/d{i}"' for i in range(257)) + "]", "at most 256 devices can be passed through"),
+    ('device "/dev/fuse" {\n  mode = "x"\n}', "mode must be an octal mode like 0660"),
+    ('device "/dev/fuse" {\n  uid = -1\n}', "uid must be an integer at least 0"),
+    ('device "relative" {\n}', "label must be a path like /dev/net/tun"),
+    ("dns {\n  domain = 5\n}", "dns: domain must be a string"),
+    ('dns {\n  domain = "not a domain"\n}', "dns: domain must be a domain name like example.local"),
+    ('dns {\n  servers = "192.0.2.1"\n}', "dns: servers must be a list of IP addresses"),
+    ("dns {\n  servers = [5]\n}", "dns: server must be an IP address string"),
+    ('bootstrap {\n  variables = "x"\n}', "bootstrap: variables must be a map like"),
+    ('bootstrap {\n  variables = { "1bad" = "x" }\n}', "variable name must be letters, digits and _"),
+    ("bootstrap {\n  variables = { A = [1] }\n}", "bootstrap: variable A must be a string, number or boolean"),
+    ('bootstrap {\n  chroot = [""]\n}', "bootstrap: chroot #1 is empty"),
+    ('bootstrap {\n  chroot = ["echo {{ MISSING }}"]\n}', "which is not in variables"),
+    ('network "eth0" {\n  name = "eth0"\n  bridge = "vmbr0"\n}', "network: label must be net0 to net31"),
+    (
+        'network "net1" {\n  name = "eth0"\n  bridge = "vmbr0"\n}\n'
+        'network "net2" {\n  name = "eth0"\n  bridge = "vmbr0"\n}',
+        "name 'eth0' is already used by network",
+    ),
+    ('network "net1" {\n  name = "eth1"\n}', 'network "net1": bridge is required'),
+    ('network "net1" {\n  name = "eth1"\n  bridge = "vmbr0"\n  mac_address = "zz"\n}', "mac_address must look like"),
+    (
+        'network "net1" {\n  name = "eth1"\n  bridge = "vmbr0"\n  mac_address = "01:00:5e:00:00:01"\n}',
+        "mac_address must be a unicast address",
+    ),
+    (
+        'network "net1" {\n  name = "eth1"\n  bridge = "vmbr0"\n  ip6 = "192.0.2.1/24"\n}',
+        "ip6 must be an IPv6 address",
+    ),
+    (
+        'mount_point "/srv" {\n  storage = "local-lvm"\n  size = "1G"\n  mount_options = "noexec"\n}',
+        "mount_options must be a list of strings",
+    ),
+    (
+        'mount_point "/srv" {\n  storage = "local-lvm"\n  size = "1G"\n  mount_options = ["noexec", "noexec"]\n}',
+        "mount_options must not contain duplicates",
+    ),
+    (
+        'mount_point "/srv" {\n  volume = "local-lvm:vm-1-disk-0"\n  storage = "local-lvm"\n}',
+        "volume cannot be combined with storage",
+    ),
+    (
+        'mount_point "/srv" {\n  storage = "bad storage!"\n  size = "1G"\n}',
+        "storage must be a storage ID like local-lvm",
+    ),
+    (
+        'mount_point "/srv" {\n  storage = "local-lvm"\n  size = "big"\n}',
+        "size must be a positive size like 8G or 512M",
+    ),
+    ('ostemplate = "local:vztmpl/' + "x" * 300 + '.tar.zst"', "ostemplate must be a template volume"),
+    ('ostemplate = "local:iso/x.iso"', "ostemplate must be a template volume"),
 ]
 
 
@@ -81,6 +135,16 @@ SCALAR_STYLES = [
     ('"back\\\\\\nslash"', '\\"', 0, None),  # a backslash at the end of a line joins the next one
     ('"bad\\qesc"', '\\"', 1, "unknown escape"),
     ('"nul\\u0000"', "|", 1, "must be a string, number or boolean"),
+    ('"a\\nb\\n\\n\\n"', "|", 0, None),  # trailing blank lines of a literal block
+    ('"a\\n\\nb"', ">", 0, None),  # a blank line in a folded block
+    ('"a\\n  b\\nc"', ">", 0, None),  # a more indented line is kept as it is
+    ('"a \\n\\nb"', ">", 0, None),  # space before a line break in a folded block
+    ('"a\\n\\nb\\n"', "|+", 0, None),
+    ('"a\\n\\n\\nb\\n\\n"', ">-", 0, None),
+    ('"x\\\\"', '\\"', 1, "the text ends with a backslash"),
+    ('"q\\"uote"', '\\"', 0, None),  # an escaped quote
+    ('"\\x4"', '\\"', 1, "\\x needs 2 hexadecimal digits"),
+    ('"\\uD800"', '\\"', 1, "is not a character"),
 ]
 
 

@@ -589,7 +589,10 @@ def test_a_failed_power_task_changes_nothing():
     api = StatefulApi(alma_responses())
     api.fail_task("POST", f"{CT}/status/stop")
 
-    with pytest.raises(ApplyError):
+    with pytest.raises(
+        ApplyError,
+        match=r"task failed \(command failed\); last log",
+    ):
         stop_ct(api, guest_of(api, 100), force=True, progress=quiet, timing=TIMING)
 
     assert status_of(api) == "running"

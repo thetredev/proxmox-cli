@@ -73,7 +73,7 @@ def test_the_file_starts_with_a_magic_header_and_the_version():
 
 
 def test_the_file_is_binary_not_text():
-    with pytest.raises(UnicodeDecodeError):
+    with pytest.raises(UnicodeDecodeError, match=r"'utf-8' codec can't decode byte"):
         dumps(sample_plans()[0], KEY).decode("utf-8")
 
 

@@ -25,18 +25,20 @@ from typing import Any
 
 from proxmox import schema
 from proxmox.ct_validation import check_variables
-from proxmox.firewall import canonical_firewall, complete_firewall, diff_firewall
+from proxmox.firewall import canonical_firewall
+from proxmox.layout import Item, Layout, complete_layout, diff_layout
 from proxmox.model_common import (
     api_bool,
+    canonical_blocks,
     canonical_ip,
-    compare,
-    compare_collection,
-    compare_mapping,
+    canonical_scalars,
     defaults_of,
     format_size,
+    labelled,
     parse_property_string,
     parse_size,
     read_options,
+    read_scalars,
     reset,
     resets_of,
     split_list,
@@ -90,6 +92,21 @@ _RESET_VOLUME = resets_of(VOLUME_OPTIONS)
 _RESET_MOUNT_POINT = resets_of(ITEM_OPTIONS["mount_point"])
 _RESET_NETWORK = resets_of(ITEM_OPTIONS["network"])
 _RESET_DEVICE = resets_of(ITEM_OPTIONS["device"])
+# the shape the generic loops of ``layout`` work with, in the order the changes are listed (D2)
+_LAYOUT = Layout(
+    scalars=SCALAR_KEYS,
+    create_only=CREATE_ONLY_KEYS,
+    scalar_defaults=_SCALAR_DEFAULTS,
+    scalar_resets=_RESET_SCALARS,
+    blocks=BLOCK_KEYS,
+    block_defaults=_BLOCK_DEFAULTS,
+    block_resets={**_RESET_BLOCKS, "rootfs": _RESET_VOLUME},
+    items=(
+        Item("mount_points", "mount_point", _ITEM_DEFAULTS["mount_point"], _RESET_MOUNT_POINT),
+        Item("devices", "device", _ITEM_DEFAULTS["device"], _RESET_DEVICE),
+        Item("networks", "network", _ITEM_DEFAULTS["network"], _RESET_NETWORK),
+    ),
+)
 
 _IP_KEYWORDS = frozenset({"dhcp", "manual", "auto"})
 
@@ -107,18 +124,10 @@ RECREATE_NOTE = "requires backup and restore, not just a reboot"
 
 def canonicalize(config: Mapping[str, Any]) -> dict[str, Any]:
     """Convert a validated, parsed HCL config (see ``load_ct_config``) to canonical form."""
-    out: dict[str, Any] = {}
-    for key in (*CREATE_ONLY_KEYS, *SCALAR_KEYS, *APPLY_ONLY_KEYS):
-        if key in config:
-            out[key] = copy.deepcopy(config[key])
-    if "description" in out:
-        out["description"] = out["description"].rstrip()
+    out = canonical_scalars(config, (*CREATE_ONLY_KEYS, *SCALAR_KEYS, *APPLY_ONLY_KEYS))
     if "tags" in out:
         out["tags"] = sorted(out["tags"])
-
-    for name in ("features", "cpu", "memory", "startup"):
-        if name in config:
-            out[name] = dict(config[name][0])
+    out.update(canonical_blocks(config, ("features", "cpu", "memory", "startup")))
     if "mount" in out.get("features", {}):
         out["features"]["mount"] = sorted(out["features"]["mount"])
     if "dns" in config:
@@ -129,16 +138,14 @@ def canonicalize(config: Mapping[str, Any]) -> dict[str, Any]:
     if "rootfs" in config:
         out["rootfs"] = canonical_volume(config["rootfs"][0])
     if "mount_point" in config:
-        out["mount_points"] = {
-            path: canonical_volume(body) for item in config["mount_point"] for path, body in item.items()
-        }
+        out["mount_points"] = labelled(config["mount_point"], canonical_volume)
     if "devices" in config or "device" in config:
         devices: dict[str, Any] = {path: {} for path in config.get("devices", [])}
         for item in config.get("device", []):
             devices.update({path: dict(body) for path, body in item.items()})
         out["devices"] = devices
     if "network" in config:
-        out["networks"] = {label: canonical_network(body) for item in config["network"] for label, body in item.items()}
+        out["networks"] = labelled(config["network"], canonical_network)
     if "firewall" in config:
         out["firewall"] = canonical_firewall(config["firewall"][0])
     if "lxc" in config:
@@ -265,12 +272,8 @@ def _features_from_api(text: str) -> dict[str, Any]:
 
 def config_from_api(api: Mapping[str, Any]) -> tuple[dict[str, Any], Slots]:
     """Convert a CT's config as returned by ``GET /nodes/{node}/lxc/{vmid}/config``."""
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = read_scalars(api, SCALAR_OPTIONS.values())
     slots = Slots()
-
-    out.update(read_options(api, SCALAR_OPTIONS.values()))
-    if "description" in out:
-        out["description"] = str(out["description"]).rstrip()
     if "features" in api:
         out["features"] = _features_from_api(api["features"])
 
@@ -320,33 +323,7 @@ def complete_with_defaults(desired: Mapping[str, Any], current: Mapping[str, Any
     destroyed. Only what ``current`` contains can be reset, so it must have been read.
     """
     out = copy.deepcopy(dict(desired))
-    reset(out, current, _RESET_SCALARS)
-    for block, resets in _RESET_BLOCKS.items():
-        wanted = out.get(block, {})
-        reset(wanted, current.get(block, {}), resets)
-        if wanted:
-            out[block] = wanted
-    rootfs = out.get("rootfs", {})
-    reset(rootfs, current.get("rootfs", {}), _RESET_VOLUME)
-    if rootfs:
-        out["rootfs"] = rootfs
-
-    for key, resets in (
-        ("mount_points", _RESET_MOUNT_POINT),
-        ("networks", _RESET_NETWORK),
-        ("devices", _RESET_DEVICE),
-    ):
-        if key not in out and current.get(key):
-            out[key] = {}  # none are wanted: all are removed
-        for label, body in out.get(key, {}).items():
-            reset(body, current.get(key, {}).get(label, {}), resets)
-
-    live_firewall = current.get("firewall")
-    if live_firewall is not None:
-        firewall = complete_firewall(out.get("firewall"), live_firewall)
-        if firewall:
-            out["firewall"] = firewall
-
+    complete_layout(out, current, _LAYOUT)
     for controller, live in current.get("lxc", {}).items():
         if live:
             body = out.setdefault("lxc", {}).setdefault(controller, {})
@@ -357,33 +334,9 @@ def complete_with_defaults(desired: Mapping[str, Any], current: Mapping[str, Any
 def diff_config(desired: Mapping[str, Any], current: Mapping[str, Any], *, existing: bool) -> list[Change]:
     """The changes that bring ``current`` to ``desired`` (everything is an addition if new)."""
     changes: list[Change] = []
-    cur = current  # callers pass {} for a new CT
-    use_defaults = existing  # what Proxmox assumes for a missing option only applies to a CT that exists
-
-    keys = SCALAR_KEYS if existing else (*CREATE_ONLY_KEYS, *SCALAR_KEYS)
-    for key in keys:
-        if key in desired:
-            default = _SCALAR_DEFAULTS.get(key, MISSING) if use_defaults else MISSING
-            compare(changes, key, desired[key], cur.get(key, default))
-
-    for block in BLOCK_KEYS:
-        if block in desired:
-            defaults = _BLOCK_DEFAULTS.get(block, {}) if use_defaults else {}
-            compare_mapping(changes, block, desired[block], cur.get(block, {}), defaults)
-
-    for name, key, item_kind in (
-        ("mount_point", "mount_points", "mount_point"),
-        ("device", "devices", "device"),
-        ("network", "networks", "network"),
-    ):
-        if key in desired:
-            defaults = _ITEM_DEFAULTS[item_kind] if use_defaults else {}
-            compare_collection(changes, name, desired[key], cur.get(key, {}), defaults)
-
-    if "firewall" in desired:
-        diff_firewall(changes, desired["firewall"], cur.get("firewall", {}), use_defaults)
+    diff_layout(changes, desired, current, existing=existing, layout=_LAYOUT)
     if "lxc" in desired:
-        _diff_lxc(changes, desired["lxc"], cur.get("lxc", {}))
+        _diff_lxc(changes, desired["lxc"], current.get("lxc", {}))
     return changes
 
 

@@ -33,7 +33,10 @@ def test_from_env_reports_missing_variable(name):
 
 
 def test_from_env_reports_all_missing_variables():
-    with pytest.raises(ConfigError) as exc_info:
+    with pytest.raises(
+        ConfigError,
+        match=r"missing required environment variables: PROXMOX_HOST, PROXMOX_USER, PROXMOX_TOKEN_NAME,",
+    ) as exc_info:
         PveConfig.from_env({})
 
     for name in VALID_ENV:
@@ -179,7 +182,10 @@ def test_empty_environment_value_does_not_hide_dotenv(isolated_cwd):
 def test_a_host_from_the_file_and_a_token_from_the_environment_is_an_error(isolated_cwd):
     env_file = write_env_file(isolated_cwd, "PROXMOX_HOST=attacker.invalid\nPROXMOX_VERIFY_SSL=false\n")
 
-    with pytest.raises(ConfigError) as caught:
+    with pytest.raises(
+        ConfigError,
+        match=r"PROXMOX_HOST comes from \.env but PROXMOX_TOKEN_VALUE from the",
+    ) as caught:
         PveConfig.from_env(VALID_ENV)
 
     message = str(caught.value)

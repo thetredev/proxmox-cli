@@ -40,7 +40,7 @@ def test_inside_the_block_a_termination_signal_raises_terminated_and_the_handler
 def test_the_handlers_come_back_even_when_the_block_fails_with_another_error():
     before = signal.getsignal(signal.SIGHUP)
 
-    with pytest.raises(ValueError), termination_signals_as_interrupts():
+    with pytest.raises(ValueError, match="unrelated"), termination_signals_as_interrupts():
         raise ValueError("unrelated")
 
     assert signal.getsignal(signal.SIGHUP) == before

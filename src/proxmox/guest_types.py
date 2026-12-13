@@ -31,6 +31,27 @@ from proxmox.plan_model import Change, Check, Step
 
 
 @dataclass(frozen=True, slots=True)
+class Capabilities:
+    """What a kind of guest has beyond what every guest has.
+
+    The CLI (which options ``apply``, ``diff``, ``plan`` and ``destroy`` offer), ``apply`` (which steps a diff file
+    may carry) and ``show`` read these flags, never the kind: a feature that is off hides its options and refuses
+    its steps. ``ct configure`` is a command of the CT tree only, so ``configure`` is what ``apply`` offers of it.
+    """
+
+    bootstrap: bool  # the bootstrap block; --bootstrap, -I / -N
+    configure: bool  # apply --configure (and the SSH options that go with it: --wait-timeout, --accept-new-host-key)
+    selection: bool  # --hcl on apply and diff: parts of a diff file can be picked
+    raw_options: bool  # raw lxc.* and devN lines: read and written over SSH (show reads them, SSH steps write them)
+    removed_disks_destroyed: bool  # a removed disk is destroyed (DESTROY step); otherwise it is detached and kept
+
+    @property
+    def ping(self) -> bool:
+        """``--ping`` is the host that bootstrap's internet check and ``--configure`` ping."""
+        return self.bootstrap or self.configure
+
+
+@dataclass(frozen=True, slots=True)
 class GuestType:
     """What is specific to one kind of guest (see the CT modules for what each one does)."""
 
@@ -53,6 +74,7 @@ class GuestType:
     update_problems: Callable[[Mapping[str, Any], list[Change], bool], list[str]]  # (wanted, changes, has SSH login)
     needs_ssh: Callable[[Mapping[str, Any], list[Change]], bool]  # does the plan read or write over SSH?
     update_warnings: Callable[[Mapping[str, Any], list[Change], bool], list[str]]  # (desired, changes, destroy disks)
+    capabilities: Capabilities
 
     @property
     def noun(self) -> str:
@@ -84,6 +106,9 @@ CT_TYPE = GuestType(
     update_problems=ct_planning.update_problems,
     needs_ssh=ct_planning.needs_ssh,
     update_warnings=ct_planning.update_warnings,
+    capabilities=Capabilities(
+        bootstrap=True, configure=True, selection=True, raw_options=True, removed_disks_destroyed=True
+    ),
 )
 
 VM_TYPE = GuestType(
@@ -105,6 +130,9 @@ VM_TYPE = GuestType(
     update_problems=vm_planning.update_problems,
     needs_ssh=vm_planning.needs_ssh,
     update_warnings=vm_planning.update_warnings,
+    capabilities=Capabilities(
+        bootstrap=False, configure=False, selection=False, raw_options=False, removed_disks_destroyed=False
+    ),
 )
 
 GUEST_TYPES: Mapping[str, GuestType] = {KIND_CT: CT_TYPE, KIND_VM: VM_TYPE}

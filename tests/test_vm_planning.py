@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from fake_pve import FakeApi, debian_responses
@@ -59,10 +61,29 @@ def test_warnings_name_ignored_create_only_options_and_detached_disks():
 
 
 def test_a_vm_plan_may_not_carry_steps_over_ssh_or_destroy():
-    for method in (METHOD_SSH, METHOD_DESTROY):
-        step = Step(method, "nodes/pve/qemu/200/raw", {}, "edit")
-        with pytest.raises(ApplyError, match="refusing step 'edit': a VM has no such steps"):
-            _validate_steps([step], "pve", 200, VM_TYPE)
+    raw = Step(METHOD_SSH, "nodes/pve/qemu/200/raw", {}, "edit")
+    with pytest.raises(ApplyError, match="refusing step 'edit': a VM has no raw options"):
+        _validate_steps([raw], "pve", 200, VM_TYPE)
+    destroy = Step(METHOD_DESTROY, "nodes/pve/qemu/200/config", {}, "edit")
+    with pytest.raises(ApplyError, match="refusing step 'edit': a VM destroys no removed disks"):
+        _validate_steps([destroy], "pve", 200, VM_TYPE)
+
+
+def test_the_capabilities_decide_which_steps_are_refused_not_the_kind():
+    raw = Step(METHOD_SSH, "nodes/pve/qemu/200/raw", {}, "edit")
+    destroy = Step(METHOD_DESTROY, "nodes/pve/qemu/200/config", {"volume": "local-lvm:vm-200-disk-1"}, "destroy")
+    with_raw = replace(VM_TYPE, capabilities=replace(VM_TYPE.capabilities, raw_options=True))
+    with_destroy = replace(VM_TYPE, capabilities=replace(VM_TYPE.capabilities, removed_disks_destroyed=True))
+
+    with pytest.raises(ApplyError, match="has no raw options") as refused:
+        _validate_steps([raw], "pve", 200, VM_TYPE)
+    assert "has no raw options" in str(refused.value)
+    _validate_steps([raw], "pve", 200, with_raw)  # the kind is not asked: the capability allows the step
+
+    with pytest.raises(ApplyError, match="destroys no removed disks") as refused:
+        _validate_steps([destroy], "pve", 200, VM_TYPE)
+    assert "destroys no removed disks" in str(refused.value)
+    _validate_steps([destroy], "pve", 200, with_destroy)
 
 
 def test_read_vm_reads_the_config_and_only_asks_for_the_firewall_when_told_to():

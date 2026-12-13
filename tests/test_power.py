@@ -189,7 +189,7 @@ def test_the_power_commands_use_the_path_of_the_guest_s_kind(status, action, don
 
 
 def test_an_unknown_action():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"unknown power action 'pause'"):
         run(FakeApi({}), "pause", guest())
 
 

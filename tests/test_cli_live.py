@@ -49,7 +49,7 @@ def test_a_number_in_the_id_range_is_an_id(text, expected):
 def test_an_option_like_name_is_refused(text):
     import argparse
 
-    with pytest.raises(argparse.ArgumentTypeError):
+    with pytest.raises(argparse.ArgumentTypeError, match=r"not a CT ID or hostname"):
         ct_reference(text)
 
 

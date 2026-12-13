@@ -42,6 +42,7 @@ nav = [
             { "proxmox.guest_types" = "reference/proxmox.guest_types.md" },
             { "proxmox.interrupts" = "reference/proxmox.interrupts.md" },
             { "proxmox.lab" = "reference/proxmox.lab.md" },
+            { "proxmox.layout" = "reference/proxmox.layout.md" },
             { "proxmox.manpage" = "reference/proxmox.manpage.md" },
             { "proxmox.manual" = "reference/proxmox.manual.md" },
             { "proxmox.model_common" = "reference/proxmox.model_common.md" },

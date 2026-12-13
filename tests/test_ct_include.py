@@ -274,7 +274,7 @@ def test_an_include_loop_is_an_error(write, files):
 
 def test_a_missing_include_names_both_files(write, tmp_path):
     main = write("m.hcl", 'includes = ["nope.hcl"]\n')
-    with pytest.raises(ConfigError) as error:
+    with pytest.raises(ConfigError, match=r"cannot read config file") as error:
         load_ct_config(main)
     assert f"cannot read config file {tmp_path / 'nope.hcl'}: not found (included from {main})" == str(error.value)
 
@@ -482,7 +482,7 @@ def test_a_syntax_error_gives_its_place_and_never_the_token_text(write):
     secret = write("env", "PROXMOX_TOKEN_VALUE FAKE-SECRET-123\n")
     main = write("m.hcl", f'includes = ["{secret.name}"]\n')
 
-    with pytest.raises(ConfigError) as error:
+    with pytest.raises(ConfigError, match=r"invalid HCL2 in") as error:
         load_ct_config(main)
 
     assert re.fullmatch(

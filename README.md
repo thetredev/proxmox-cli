@@ -1214,8 +1214,9 @@ What the tool does and does not promise, in one place:
 - **API calls**: a call to the Proxmox API waits at most `PROXMOX_API_TIMEOUT` seconds for the node's answer
   (default 60; the connection is given 10 seconds). A read (GET) that fails for a moment, with no answer or a
   server error, is tried up to three times, with a pause of one and then two seconds. A change (POST, PUT,
-  DELETE) is never repeated: if it gets no answer, the error says it may or may not have taken effect, and to
-  check the guest before repeating the command. A task a call starts is then polled until it stops, and a
+  DELETE) is never repeated: if it gets no answer, the error says it may or may not have taken effect. The tool then
+  reads the guest once and reports what it shows: for a settings write, which of its settings are already in place;
+  for a delete, whether the guest is gone. It does not decide for you, so check the guest before repeating the command. A task a call starts is then polled until it stops, and a
   failed look at a task is repeated a few times before the apply gives up. The error says the task may still
   be running on the node.
 - **SSH connections**: a keepalive packet is sent after 30 seconds of silence. A connection that is lost while

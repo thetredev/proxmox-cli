@@ -66,7 +66,7 @@ def test_every_api_call_is_logged_without_secrets(caplog):
     assert api("nodes/pve/lxc").post(vmid=100, password="hunter22") == "UPID:x"
     api("nodes/pve/lxc/100/config").put(cores=1)
     api("nodes/pve/lxc/100").delete()
-    with pytest.raises(ResourceException):
+    with pytest.raises(ResourceException, match=r"404 Not Found: no such path: missing"):
         api("missing").get()
 
     assert "api GET nodes {}" in caplog.text
@@ -182,7 +182,7 @@ def test_a_refused_read_is_not_tried_again():
         FakeApi({"nodes/pve/lxc/100/config": ResourceException(404, "Not Found", "no CT")}), sleep=pauses.append
     )
 
-    with pytest.raises(ResourceException):
+    with pytest.raises(ResourceException, match=r"404 Not Found: no CT"):
         api("nodes/pve/lxc/100/config").get()
     assert pauses == []
 

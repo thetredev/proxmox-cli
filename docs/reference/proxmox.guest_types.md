@@ -18,6 +18,36 @@ functions. `GUEST_TYPES` has a `GuestType` for CTs and one for VMs.
 
 ## Public
 
+### class `Capabilities`
+
+```python
+@dataclass(frozen=True, slots=True)
+class Capabilities
+```
+
+What a kind of guest has beyond what every guest has.
+
+The CLI (which options `apply`, `diff`, `plan` and `destroy` offer), `apply` (which steps a diff file
+may carry) and `show` read these flags, never the kind: a feature that is off hides its options and refuses
+its steps. `ct configure` is a command of the CT tree only, so `configure` is what `apply` offers of it.
+
+**Fields**
+
+- `bootstrap: bool`
+- `configure: bool`
+- `selection: bool`
+- `raw_options: bool`
+- `removed_disks_destroyed: bool`
+
+#### `ping`
+
+```python
+@property
+def ping(self) -> bool
+```
+
+`--ping` is the host that bootstrap's internet check and `--configure` ping.
+
 ### class `GuestType`
 
 ```python
@@ -47,6 +77,7 @@ What is specific to one kind of guest (see the CT modules for what each one does
 - `update_problems: Callable[[Mapping[str, Any], list[Change], bool], list[str]]`
 - `needs_ssh: Callable[[Mapping[str, Any], list[Change]], bool]`
 - `update_warnings: Callable[[Mapping[str, Any], list[Change], bool], list[str]]`
+- `capabilities: Capabilities`
 
 #### `noun`
 

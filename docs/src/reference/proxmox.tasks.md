@@ -140,6 +140,34 @@ row, within the timeout. The task itself goes on whatever happens to the looks, 
 
 ## Internal
 
+### `_state_now`
+
+```python
+def _state_now(api: Api, method: str, path: str, params: dict[str, Any] | None) -> str
+```
+
+What one fresh read of the guest shows about a change that got no answer; "" when it shows nothing.
+
+A settings write (`PUT .../config`) reports which of its settings the config already has, and a guest's
+`DELETE` reports whether the guest is gone. Anything else, or a read that fails too, says nothing: the error
+that was got stands.
+
+### `_settings_now`
+
+```python
+def _settings_now(config: Mapping[str, Any], params: Mapping[str, Any]) -> str
+```
+
+Which settings of a write the config has as written, and which it does not (or still has, for `delete`).
+
+### `_api_text`
+
+```python
+def _api_text(value: Any) -> str
+```
+
+A value as the node's config text has it (a flag is 1 or 0).
+
 ### `_lock_holder`
 
 ```python

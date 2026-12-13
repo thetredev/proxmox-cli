@@ -166,7 +166,10 @@ def changed_memory() -> dict[str, Any]:
 def test_a_changed_node_stops_the_apply_without_force():
     api = FakeApi(changed_memory())
 
-    with pytest.raises(StateChangedError) as raised:
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ) as raised:
         run(drifted_plan(), api)
 
     assert raised.value.lines == ["memory.dedicated: was 256 when planned, now 1024"]
@@ -240,7 +243,10 @@ def test_added_and_removed_things_are_described():
     del config["mp0"]  # a mount point disappeared
     config["net3"] = "name=eth3,bridge=vmbr0,type=veth"  # one appeared
 
-    with pytest.raises(StateChangedError) as raised:
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ) as raised:
         run(drifted_plan(), FakeApi(responses))
 
     assert any(
@@ -252,7 +258,10 @@ def test_added_and_removed_things_are_described():
 def test_a_changed_digest_without_a_visible_difference_is_still_a_change():
     plan = replace(drifted_plan(), prior_digest="something else")
 
-    with pytest.raises(StateChangedError) as raised:
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ) as raised:
         run(plan, FakeApi(drifted_responses()))
 
     assert raised.value.lines == ["the state of the CT changed"]
@@ -537,7 +546,10 @@ def test_a_hostname_that_appeared_since_the_plan_is_a_change():
     plan = build(new_ct_responses())[0]
     api = FakeApi(alma_responses())
 
-    with pytest.raises(StateChangedError) as raised:
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ) as raised:
         run(plan, api)
 
     assert raised.value.lines == ["CT 100 - alma now exists (the plan assumed no CT is named 'alma')"]
@@ -582,7 +594,10 @@ def test_a_failed_task_stops_the_apply_and_shows_the_log():
         [{"n": 1, "t": "extracting archive"}, {"n": 2, "t": "tar: error"}],
     )
 
-    with pytest.raises(ApplyError) as raised:
+    with pytest.raises(
+        ApplyError,
+        match=r"step 1/10 \(create the container\) failed: task failed \(unable to create",
+    ) as raised:
         run(plan, api)
 
     message = str(raised.value)
@@ -605,7 +620,10 @@ def test_a_failed_task_with_an_empty_log():
     plan = build(new_ct_responses())[0]
     _, api = failing_task("failed", [])
 
-    with pytest.raises(ApplyError) as raised:
+    with pytest.raises(
+        ApplyError,
+        match=r"step 1/10 \(create the container\) failed: task failed \(failed\); 0",
+    ) as raised:
         run(plan, api)
 
     assert str(raised.value).split("failed:")[1].startswith(" task failed (failed);")
@@ -750,7 +768,10 @@ def test_the_first_failing_step_stops_everything():
     responses["PUT nodes/pve/lxc/100/config"] = ResourceException(500, "Internal Server Error", "boom")
     api = FakeApi(responses)
 
-    with pytest.raises(ApplyError) as raised:
+    with pytest.raises(
+        ApplyError,
+        match=r"step 1/6 \(update the configuration\) failed: 500 Internal Server Error:",
+    ) as raised:
         run(drifted_plan(), api)
 
     assert "step 1/6 (update the configuration) failed: 500 Internal Server Error: boom" in str(raised.value)
@@ -763,7 +784,10 @@ def test_steps_before_the_failure_are_reported_as_applied():
     responses["PUT nodes/pve/lxc/100/resize"] = requests.ConnectionError("link down")
     api = FakeApi(responses)
 
-    with pytest.raises(ApplyError) as raised:
+    with pytest.raises(
+        ApplyError,
+        match=r"step 2/6 \(grow mp0 to 1G\) failed: link down; 1 earlier step\(s\) were",
+    ) as raised:
         run(drifted_plan(), api)
 
     assert "step 2/6 (grow mp0 to 1G) failed: link down" in str(raised.value)
@@ -960,7 +984,10 @@ def test_a_raw_option_that_changed_since_the_plan_stops_the_apply():
     plan, shell = raw_drift()
     shell.files[("pve", 100)] = ALMA_CONF.replace("c 10:200 rwm", "c 1:3 rw")
 
-    with pytest.raises(StateChangedError) as raised:
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ) as raised:
         run(plan, FakeApi(alma_responses()), shell=shell)
 
     assert raised.value.lines == ['lxc.cgroup2.devices_allow: was ["c 226:128 rw"] when planned, now ["c 1:3 rw"]']
@@ -1017,7 +1044,10 @@ def test_a_failing_ssh_write_stops_the_apply_like_a_failing_api_call():
 
     broken = BrokenWrite(shell.files)
 
-    with pytest.raises(ApplyError) as raised:
+    with pytest.raises(
+        ApplyError,
+        match=r"step 1/1 \(set raw LXC options \(lxc\.cgroup2\.devices\.allow\)\) failed:",
+    ) as raised:
         run(plan, FakeApi(alma_responses()), shell=broken)
 
     message = str(raised.value)
@@ -1320,7 +1350,10 @@ def test_ctrl_c_during_a_step_says_how_far_the_apply_got():
 
     api.on_write = interrupt_the_second_write
 
-    with pytest.raises(ApplyInterrupted) as caught:
+    with pytest.raises(
+        ApplyInterrupted,
+        match=r"interrupted during step 4/10 \(set the firewall options\), which may or",
+    ) as caught:
         run(plan, api)
 
     message = str(caught.value)  # steps 2 and 3 go over SSH: the second API call is step 4
@@ -1341,7 +1374,10 @@ def test_a_termination_signal_during_a_step_is_an_interruption_with_the_signal_s
 
     api.on_write = terminate_the_second_write
 
-    with pytest.raises(ApplyInterrupted) as caught:
+    with pytest.raises(
+        ApplyInterrupted,
+        match=r"interrupted during step 4/10 \(set the firewall options\), which may or",
+    ) as caught:
         run(plan, api)
 
     assert caught.value.status == 143
@@ -1360,7 +1396,10 @@ def test_ctrl_c_during_a_step_has_exit_status_130():
 
     api.on_write = interrupt_the_second_write
 
-    with pytest.raises(ApplyInterrupted) as caught:
+    with pytest.raises(
+        ApplyInterrupted,
+        match=r"interrupted during step 4/10 \(set the firewall options\), which may or",
+    ) as caught:
         run(plan, api)
 
     assert caught.value.status == 130
@@ -1676,7 +1715,10 @@ def test_a_new_ct_cannot_be_applied_in_parts_even_when_force_creates_it_again():
 def test_a_changed_node_still_stops_an_apply_of_parts():
     api = FakeApi(changed_memory())
 
-    with pytest.raises(StateChangedError):
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ):
         run(drifted_plan(), api, select=pick("memory.swap"))
 
     assert api.writes == []
@@ -1728,7 +1770,10 @@ def test_nothing_is_applied_when_the_selected_parts_already_match():
     plan = replace(plan, prior_digest=state_digest(plan.prior))
     api = FakeApi(responses)
 
-    with pytest.raises(StateChangedError):
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ):
         run(plan, api, select=pick("memory.swap"))
 
     plan, _ = build(responses)
@@ -1832,7 +1877,10 @@ def test_an_assignment_that_is_not_valid_stops_before_anything_is_written(assign
 def test_an_assignment_with_a_node_that_changed_needs_replan_like_a_selection():
     api = FakeApi(alma_responses())  # the node is not as the plan saw it
 
-    with pytest.raises(StateChangedError):
+    with pytest.raises(
+        StateChangedError,
+        match=r"the node changed since the plan was made; nothing was applied",
+    ):
         run(drifted_plan(), api, select=pick("memory.dedicated=1024"))
     assert api.writes == []
 

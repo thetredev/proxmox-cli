@@ -327,13 +327,15 @@ def _add_diff(commands: argparse._SubParsersAction, kind: str=KIND_CT) -> None
 def _add_accept_new_host_key(parser: argparse.ArgumentParser) -> None
 ```
 
-### `_add_ct_apply_options`
+### `_add_apply_options`
 
 ```python
-def _add_ct_apply_options(parser: argparse.ArgumentParser) -> None
+def _add_apply_options(parser: argparse.ArgumentParser, capabilities: Capabilities) -> None
 ```
 
-The options of `ct apply` that only a CT has: the bootstrap, `--configure` and `--hcl`.
+The options of `apply` for the features the kind of guest has (`guest_types.Capabilities`).
+
+A feature the kind does not have gets the defaults that `apply` reads, and no option.
 
 ### `_add_apply`
 

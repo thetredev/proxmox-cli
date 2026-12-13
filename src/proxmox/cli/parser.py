@@ -25,6 +25,7 @@ from pathlib import Path
 from proxmox.configure import DEFAULT_WAIT_TIMEOUT, INTERNET_HOST, VIA_AUTO, VIA_CHOICES
 from proxmox.ct_state import KIND_CT, KIND_VM, GuestKind
 from proxmox.ct_validation import PING_HOST
+from proxmox.guest_types import Capabilities, guest_type
 from proxmox.power import ACTIONS as POWER_ACTIONS
 from proxmox.power import CLEAN_SHUTDOWN_ACTIONS
 from proxmox.report import DEBUG, NORMAL, QUIET, VERBOSE
@@ -596,7 +597,7 @@ def _add_plan(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> None
             "printing it; '-' writes it to standard output"
         ),
     )
-    if kind == KIND_VM:  # a removed disk of a VM is detached; destroying it is not part of the plan
+    if not guest_type(kind).capabilities.removed_disks_destroyed:  # a VM's removed disk is detached, not destroyed
         parser.set_defaults(destroy_removed_disks=False)
         return
     parser.add_argument(
@@ -641,7 +642,7 @@ def _add_diff(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> None
         action="store_true",
         help="show a diff file that is not signed with this machine's plan key (~/.config/proxmox/plan.key)",
     )
-    if kind == KIND_CT:
+    if guest_type(kind).capabilities.selection:
         parser.add_argument(
             "--hcl",
             action="append",
@@ -668,83 +669,102 @@ def _add_accept_new_host_key(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_ct_apply_options(parser: argparse.ArgumentParser) -> None:
-    """The options of ``ct apply`` that only a CT has: the bootstrap, ``--configure`` and ``--hcl``."""
-    parser.add_argument(
-        "--bootstrap",
-        action="store_true",
-        help=(
-            "run the `bootstrap` block of the configuration even if the CT already exists (a running CT is "
-            "shut down for it); it runs by default only for a CT that the apply created"
-        ),
-    )
-    internet = parser.add_mutually_exclusive_group()
-    internet.add_argument(
-        "-I",
-        "--bootstrap-internet",
-        dest="bootstrap_internet",
-        action="store_const",
-        const=True,
-        default=None,
-        help=(
-            "run the `boot` scripts of the bootstrap only once the CT can reach the internet (ping), whatever "
-            "`bootstrap { internet { check } }` says. If it cannot, you are asked whether to run them anyway"
-        ),
-    )
-    internet.add_argument(
-        "-N",
-        "--no-bootstrap-internet",
-        dest="bootstrap_internet",
-        action="store_const",
-        const=False,
-        help="run the `boot` scripts of the bootstrap without checking for internet access",
-    )
-    parser.add_argument(
-        "-i",
-        "--configure",
-        type=Path,
-        metavar="INFRA_DIR",
-        help=(
-            "boot the CT afterwards (like --boot), then configure its inside with pyinfra, as "
-            "`proxmox ct configure CONFIG_FILE --infra INFRA_DIR` does (the CT is the one that was applied, "
-            "also a new one)"
-        ),
-    )
-    parser.add_argument(
-        "-p",
-        "--ping",
-        action=_GivenHost,
-        type=hostname_argument,
-        default=INTERNET_HOST,
-        metavar="FQDN",
-        help=(
-            "with --configure or --bootstrap-internet: the host the CT has to ping to prove internet access "
-            f"(default: {INTERNET_HOST}; without --ping the bootstrap uses `internet {{ host }}` if it sets one)"
-        ),
-    )
-    parser.add_argument(
-        "--wait-timeout",
-        type=bounded_int(0),
-        default=DEFAULT_WAIT_TIMEOUT,
-        metavar="SECONDS",
-        help=f"with --configure: {_WAIT_TIMEOUT_HELP}",
-    )
-    _add_accept_new_host_key(parser)
-    parser.add_argument(
-        "--hcl",
-        action="append",
-        metavar="PATHS",
-        help=(
-            "apply only these parts of the diff file, by their HCL path, comma separated (or repeat the option): "
-            "a block (network, rootfs, firewall), one item (network.net0 or network.eth0, mount_point[/srv]) or one "
-            "option (rootfs.size, network.net0.bridge, firewall.rule[2], firewall.alias.lan). An option can also be "
-            "given a value for this apply, PATH=VALUE (hostname=web, network.net0.bridge='testbridge', "
-            'tags=["a","b"]); the diff file itself is not changed, and the assigned option is applied with the '
-            "selected parts. The rest of the diff file is not applied (and listed afterwards); the node still has to "
-            "be as planned. Only for a CT that exists: a new CT can only be created fully. A label with a dot goes in "
-            "brackets, network[eth0.100]; a value with a comma goes in quotes"
-        ),
-    )
+def _add_apply_options(parser: argparse.ArgumentParser, capabilities: Capabilities) -> None:
+    """The options of ``apply`` for the features the kind of guest has (``guest_types.Capabilities``).
+
+    A feature the kind does not have gets the defaults that ``apply`` reads, and no option.
+    """
+    if capabilities.bootstrap:
+        parser.add_argument(
+            "--bootstrap",
+            action="store_true",
+            help=(
+                "run the `bootstrap` block of the configuration even if the CT already exists (a running CT is "
+                "shut down for it); it runs by default only for a CT that the apply created"
+            ),
+        )
+        internet = parser.add_mutually_exclusive_group()
+        internet.add_argument(
+            "-I",
+            "--bootstrap-internet",
+            dest="bootstrap_internet",
+            action="store_const",
+            const=True,
+            default=None,
+            help=(
+                "run the `boot` scripts of the bootstrap only once the CT can reach the internet (ping), whatever "
+                "`bootstrap { internet { check } }` says. If it cannot, you are asked whether to run them anyway"
+            ),
+        )
+        internet.add_argument(
+            "-N",
+            "--no-bootstrap-internet",
+            dest="bootstrap_internet",
+            action="store_const",
+            const=False,
+            help="run the `boot` scripts of the bootstrap without checking for internet access",
+        )
+    else:
+        parser.set_defaults(bootstrap=False, bootstrap_internet=None)
+    if capabilities.configure:
+        parser.add_argument(
+            "-i",
+            "--configure",
+            type=Path,
+            metavar="INFRA_DIR",
+            help=(
+                "boot the CT afterwards (like --boot), then configure its inside with pyinfra, as "
+                "`proxmox ct configure CONFIG_FILE --infra INFRA_DIR` does (the CT is the one that was applied, "
+                "also a new one)"
+            ),
+        )
+    else:
+        parser.set_defaults(configure=None)
+    if capabilities.ping:
+        parser.add_argument(
+            "-p",
+            "--ping",
+            action=_GivenHost,
+            type=hostname_argument,
+            default=INTERNET_HOST,
+            metavar="FQDN",
+            help=(
+                "with --configure or --bootstrap-internet: the host the CT has to ping to prove internet access "
+                f"(default: {INTERNET_HOST}; without --ping the bootstrap uses `internet {{ host }}` if it sets one)"
+            ),
+        )
+    else:
+        parser.set_defaults(ping=INTERNET_HOST)
+    if capabilities.configure:
+        parser.add_argument(
+            "--wait-timeout",
+            type=bounded_int(0),
+            default=DEFAULT_WAIT_TIMEOUT,
+            metavar="SECONDS",
+            help=f"with --configure: {_WAIT_TIMEOUT_HELP}",
+        )
+        _add_accept_new_host_key(parser)
+    else:
+        parser.set_defaults(wait_timeout=DEFAULT_WAIT_TIMEOUT, accept_new_host_key=False)
+    if capabilities.selection:
+        parser.add_argument(
+            "--hcl",
+            action="append",
+            metavar="PATHS",
+            help=(
+                "apply only these parts of the diff file, by their HCL path, comma separated (or repeat the option): "
+                "a block (network, rootfs, firewall), one item (network.net0 or network.eth0, mount_point[/srv]) or "
+                "one option (rootfs.size, network.net0.bridge, firewall.rule[2], firewall.alias.lan). An option can "
+                "also be given a value for this apply, PATH=VALUE (hostname=web, network.net0.bridge='testbridge', "
+                'tags=["a","b"]); the diff file itself is not changed, and the assigned option is applied with the '
+                "selected parts. The rest of the diff file is not applied (and listed afterwards); the node still has"
+                " to be as planned. Only for a CT that exists: a new CT can only be created fully. A label with a dot"
+                " goes in brackets, network[eth0.100]; a value with a comma goes in quotes"
+            ),
+        )
+
+    else:
+        parser.set_defaults(hcl=None)
 
 
 def _add_apply(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> None:
@@ -783,18 +803,7 @@ def _add_apply(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> Non
         action="store_true",
         help=f"boot the {noun} afterwards, whatever `boot` in the configuration says",
     )
-    if kind == KIND_CT:
-        _add_ct_apply_options(parser)
-    else:  # what only a CT has (bootstrap, configure, --hcl) is off
-        parser.set_defaults(
-            bootstrap=False,
-            bootstrap_internet=None,
-            configure=None,
-            ping=INTERNET_HOST,
-            wait_timeout=DEFAULT_WAIT_TIMEOUT,
-            hcl=None,
-            accept_new_host_key=False,
-        )
+    _add_apply_options(parser, guest_type(kind).capabilities)
     parser.add_argument(
         "--replan",
         action="store_true",

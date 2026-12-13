@@ -156,3 +156,78 @@ def test_a_change_without_an_answer_fails_the_task_with_the_outcome_unknown():
 
     with pytest.raises(ApplyError, match="booting CT 100 failed: POST x got no answer"):
         run_task(api, "POST", "nodes/pve/lxc/100/status/start", failure="booting CT 100 failed", timing=Timing())
+
+
+# --- a change that got no answer: one fresh read says what the node has now (R1) ------------------------------------
+
+GUEST = "nodes/pve/lxc/100"
+
+
+def unanswered(method: str, path: str) -> UnknownOutcome:
+    return UnknownOutcome(f"{method} {path} got no answer (ReadTimeout): it may or may not have taken effect")
+
+
+def test_a_settings_write_without_an_answer_reports_the_settings_that_are_in_place():
+    api = FakeApi(
+        {
+            PUT: unanswered("PUT", CONFIG),
+            CONFIG: {"memory": "512", "onboot": 1, "hostname": "web"},
+        }
+    )
+
+    with pytest.raises(ApplyError) as raised:
+        run_task(
+            api, "PUT", CONFIG, {"memory": 512, "onboot": True, "digest": "d"}, failure="configuring CT 100 failed"
+        )
+
+    assert str(raised.value).startswith("configuring CT 100 failed: PUT nodes/pve/lxc/100/config got no answer")
+    assert raised.value.args[0].endswith(
+        "Read again, every setting is as written: the change seems to have taken effect."
+    )
+
+
+def test_a_settings_write_names_the_settings_that_are_not_as_written():
+    api = FakeApi({PUT: unanswered("PUT", CONFIG), CONFIG: {"memory": "256", "cores": "2"}})
+
+    with pytest.raises(ApplyError, match=r"Read again, not as written: memory\. The change may still be pending"):
+        run_task(api, "PUT", CONFIG, {"memory": 512, "cores": 2})
+
+
+def test_a_setting_that_a_write_deletes_and_is_still_there_is_named():
+    api = FakeApi({PUT: unanswered("PUT", CONFIG), CONFIG: {"memory": "512", "swap": "0"}})
+
+    with pytest.raises(ApplyError, match=r"not as written: swap\."):
+        run_task(api, "PUT", CONFIG, {"memory": 512, "delete": "swap,nothing"})
+
+
+def test_a_guest_delete_without_an_answer_says_the_guest_is_gone_or_still_there():
+    gone = FakeApi(
+        {
+            f"DELETE {GUEST}": unanswered("DELETE", GUEST),
+            f"{GUEST}/config": ResourceException(404, "Not Found", "no such CT"),
+        }
+    )
+    with pytest.raises(ApplyError, match=r"The guest no longer exists, so the delete took effect\."):
+        run_task(gone, "DELETE", GUEST)
+
+    still = FakeApi({f"DELETE {GUEST}": unanswered("DELETE", GUEST), f"{GUEST}/config": {"hostname": "web"}})
+    with pytest.raises(ApplyError, match=r"The guest still exists\."):
+        run_task(still, "DELETE", GUEST)
+
+
+def test_a_read_that_fails_too_leaves_the_error_as_it_was():
+    api = FakeApi({PUT: unanswered("PUT", CONFIG), CONFIG: ResourceException(500, "Internal", "down")})
+
+    with pytest.raises(ApplyError) as raised:
+        run_task(api, "PUT", CONFIG, {"memory": 512})
+
+    assert str(raised.value).endswith("it may or may not have taken effect")
+
+
+def test_other_calls_without_an_answer_only_keep_their_error():
+    api = FakeApi({"POST nodes/pve/lxc/100/status/start": unanswered("POST", "nodes/pve/lxc/100/status/start")})
+
+    with pytest.raises(ApplyError) as raised:
+        run_task(api, "POST", "nodes/pve/lxc/100/status/start")
+
+    assert str(raised.value).endswith("it may or may not have taken effect")

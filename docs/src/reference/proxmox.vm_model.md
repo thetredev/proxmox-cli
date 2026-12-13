@@ -116,10 +116,10 @@ def _network_from_api(text: str) -> dict[str, Any]
 def _special_disk_from_api(text: str, options: tuple[Option, ...]) -> dict[str, Any]
 ```
 
-### `_diff_disks`
+### `_compare_disks`
 
 ```python
-def _diff_disks(changes: list[Change], desired: Mapping[str, Mapping[str, Any]], current: Mapping[str, Any], existing: bool) -> None
+def _compare_disks(changes: list[Change], name: str, desired: Mapping[str, Mapping[str, Any]], current: Mapping[str, Any], defaults: Mapping[str, Any]) -> None
 ```
 
 Like `compare_collection`, but what only matters when a disk is created is not compared with a disk.

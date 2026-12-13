@@ -8,8 +8,9 @@ The parts of the canonical form that are not about one kind of guest.
 
 Sizes, values as the API returns them (`api_bool`, `from_api`, property strings, `read_options` by
 the schema's API names and kinds), the defaults and reset tables of a schema table, and the diff
-primitives (`compare`, `compare_mapping`, `compare_collection`, `reset`). `ct_model` and
-`firewall` are built from them.
+primitives (`compare`, `compare_mapping`, `compare_collection`, `reset`), and the steps that
+`canonicalize` and `config_from_api` share (`canonical_scalars`, `canonical_blocks`, `labelled`,
+`read_scalars`). `ct_model`, `vm_model` and `firewall` are built from them.
 
 ## Constants
 
@@ -115,6 +116,38 @@ def read_options(props: Mapping[str, Any], options: Iterable[Option], *, skip: I
 ```
 
 The values of `options` in `props` (keyed by API name), by the schema's API names and kinds.
+
+### `read_scalars`
+
+```python
+def read_scalars(api: Mapping[str, Any], options: Iterable[Option]) -> dict[str, Any]
+```
+
+The options a live guest's config sets, in the canonical form (a description without trailing whitespace).
+
+### `canonical_scalars`
+
+```python
+def canonical_scalars(config: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]
+```
+
+The options of `keys` that a configuration sets, copied (a description without trailing whitespace).
+
+### `canonical_blocks`
+
+```python
+def canonical_blocks(config: Mapping[str, Any], names: Iterable[str]) -> dict[str, dict[str, Any]]
+```
+
+The single-section blocks of `names` that a configuration has: the body of the one section, copied.
+
+### `labelled`
+
+```python
+def labelled(items: Iterable[Mapping[str, Any]], convert: Callable[[Mapping[str, Any]], Any]) -> dict[str, Any]
+```
+
+A collection of labelled items (each a mapping of one label to its body) by label, each body converted.
 
 ### `same`
 

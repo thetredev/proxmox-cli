@@ -283,7 +283,7 @@ def test_an_unexpected_error_is_an_internal_error_with_exit_status_2(monkeypatch
 
 def test_debug_shows_the_traceback_of_an_unexpected_error(monkeypatch):
     monkeypatch.setattr(commands, "print_pve_version", raising(KeyError("vmid")))
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match="vmid"):
         cli.main(["--debug", "pve", "version"])
 
 
@@ -459,5 +459,8 @@ def test_debug_re_raises_a_file_system_error(monkeypatch):
 
     monkeypatch.setattr(commands, "print_tool_version", unwritable)
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(
+        PermissionError,
+        match=r"\[Errno 13\] Permission denied: '/x'",
+    ):
         cli.main(["--debug", "version"])

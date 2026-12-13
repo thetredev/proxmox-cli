@@ -73,7 +73,7 @@ def test_a_user_without_a_man_directory_is_told_to_run_as_root(page, tmp_path):
 def test_an_existing_man1_directory_is_kept_when_the_install_fails(page, tmp_path):
     home = tmp_path / "home"
     (home / ".local/share/man/man1").mkdir(parents=True)
-    with pytest.raises(ConfigError):
+    with pytest.raises(ConfigError, match=r"`man` does not search"):
         install_page(page, search_path=lambda: [], environ={}, home=home, is_root=False)
     assert (home / ".local/share/man/man1").is_dir()
 
@@ -143,8 +143,9 @@ def test_the_command_installs_every_page(name, monkeypatch, capsys, tmp_path):
 
 @pytest.mark.parametrize("arguments", [["man", "ct", "install"], ["man", "cli", "install"]])
 def test_there_is_no_install_for_a_single_page(arguments):
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as raised:
         cli.main(arguments)
+    assert raised.value.code == 2  # argparse: no such command
 
 
 def test_the_command_installs_to_a_path(monkeypatch, capsys, tmp_path):

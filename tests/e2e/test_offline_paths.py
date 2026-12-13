@@ -166,3 +166,25 @@ def test_manpath_must_be_installed_to_know_where_man_looks(monkeypatch):
 
     with pytest.raises(ConfigError, match="manpath` is not installed"):
         manual.man_search_path()
+
+
+def test_debug_lists_where_a_definition_error_was_raised(tmp_path, capsys):
+    path = tmp_path / "bad.hcl"
+    path.write_text('hostname = "a"\nhostname = "b"\n', encoding="utf-8")  # set twice (H4)
+
+    assert cli.main(["--debug", "ct", "validate", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "set twice" in err
+    assert "  at " in err
+
+
+def test_a_file_error_names_the_file_and_debug_lets_it_through(monkeypatch, capsys):
+    def unreadable(args, reporter):
+        raise FileNotFoundError(2, "No such file or directory", "/nonexistent/x.hcl")
+
+    monkeypatch.setattr(commands, "run_validate", unreadable)
+
+    assert cli.main(["ct", "validate", "x.hcl"]) == 1
+    assert "/nonexistent/x.hcl: No such file or directory" in capsys.readouterr().err
+    with pytest.raises(FileNotFoundError):
+        cli.main(["--debug", "ct", "validate", "x.hcl"])
