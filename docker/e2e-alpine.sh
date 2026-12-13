@@ -2,9 +2,17 @@
 
 set -xeu
 
+
+panic_no_runtime () {
+    echo "Neither Podman nor Docker have been found! Aborting..."
+    exit 1
+}
+
+
+docker_bin=$(which /usr/bin/podman || which /usr/bin/docker || panic_no_runtime)
 root_dir=$(git rev-parse --show-toplevel)
 
-docker build -t proxmox-cli-e2e ${root_dir}/docker
+${docker_bin} build -t proxmox-cli-e2e ${root_dir}/docker
 
 get_env_value () {
     grep -v '^#' ${root_dir}/.env | grep "^${1}=" | cut -d= -f2-
@@ -24,7 +32,7 @@ if [ -e /dev/kvm ]; then
 fi
 
 # /dev/null over /src/.env below: the tool lets a .env win over the -e values, and its key path does not exist here
-docker run --rm $kvm_options \
+${docker_bin} --rm $kvm_options \
   -e UV_LINK_MODE=copy \
   -e UV_PROJECT_ENVIRONMENT=/opt/venv \
   -e PROXMOX_E2E_TOKEN_VALUE=$(get_env_value 'PROXMOX_E2E_TOKEN_VALUE') \
