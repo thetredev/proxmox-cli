@@ -97,7 +97,7 @@ def test_something_that_is_not_a_plan_is_rejected(data):
 
 
 def test_a_huge_input_is_rejected_before_anything_else():
-    with pytest.raises(PlanFileError, match="larger than 64 MiB"):
+    with pytest.raises(PlanFileError, match="larger than 8 MiB"):
         loads(MAGIC + b"\0" * MAX_PLAN_SIZE, KEY)
 
 

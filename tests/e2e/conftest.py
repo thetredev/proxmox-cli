@@ -2,37 +2,25 @@
 
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 import e2e_plugin
-from e2e_cts import Cts, LabApi
+from e2e_cts import Cts, Lab, LabApi, use_lab_env
 from e2e_lab import ENV_FILE
-from proxmox.config import ConfigError, Environment, Settings
+from proxmox.config import Environment, Settings
 from proxmox.lab import (
     ENV_SSH_PUBKEY,
     ENV_STORAGE,
     ENV_TEMPLATE,
-    ENV_TOKEN_NAME,
-    ENV_TOKEN_VALUE,
-    ENV_USER,
     HOST,
     LabConfig,
     LabVm,
     e2e_environment,
-    tls_environment,
     unclean_shutdown_message,
 )
 from proxmox.pve import create_client
-
-
-@dataclass(frozen=True, slots=True)
-class Lab:
-    api: str  # host:port of the API
-    ssh_port: int
-    host_keys: str  # known_hosts lines of the lab's SSH server
 
 
 def report(request: pytest.FixtureRequest, text: str) -> None:
@@ -74,22 +62,7 @@ def lab(request: pytest.FixtureRequest, e2e_env: Environment, software: bool) ->
 @pytest.fixture
 def lab_env(lab: Lab, e2e_env: Environment, monkeypatch: pytest.MonkeyPatch) -> Lab:
     """The API login of the lab as PROXMOX_* variables (the tests run in an empty directory: no .env)."""
-    token = e2e_env.get(ENV_TOKEN_VALUE)
-    if not token:
-        pytest.skip(f"set {ENV_TOKEN_VALUE} (an API token of the lab VM) to run this test")
-    monkeypatch.setenv("PROXMOX_HOST", lab.api)
-    monkeypatch.setenv("PROXMOX_USER", e2e_env.get(ENV_USER) or "root@pam")
-    monkeypatch.setenv("PROXMOX_TOKEN_NAME", e2e_env.get(ENV_TOKEN_NAME) or "proxmox-cli")
-    monkeypatch.setenv("PROXMOX_TOKEN_VALUE", token)
-    try:
-        tls = tls_environment(e2e_env)
-    except ConfigError as error:
-        pytest.fail(str(error))
-    for name, value in tls.items():
-        monkeypatch.setenv(name, value)
-    for name in ("PROXMOX_VERIFY_SSL", "PROXMOX_SSH_PUBKEY", "PROXMOX_SSH_USER", "PROXMOX_SSH_PORT"):
-        monkeypatch.delenv(name, raising=False)
-    return lab
+    return use_lab_env(lab, e2e_env, monkeypatch)
 
 
 @pytest.fixture

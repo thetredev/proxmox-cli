@@ -17,6 +17,8 @@ lazy from requests.adapters import DEFAULT_POOLSIZE, HTTPAdapter
 
 from proxmox.config import ConfigError, PveConfig
 from proxmox.report import redact
+from proxmox.usage import Usage
+from proxmox.usage import current as current_usage
 
 log = logging.getLogger(__name__)
 
@@ -68,10 +70,11 @@ class LoggedApi:
         """Wrap the proxmoxer ``client``; ``sleep`` is the pause between the tries of a read."""
         self._client = client
         self._sleep = sleep
+        self._usage = current_usage()  # the command's usage, if it collects one (proxmox.usage)
 
     def __call__(self, path: str) -> LoggedResource:
         """The resource at ``path``, with its calls logged."""
-        return LoggedResource(self._client(path), path, sleep=self._sleep)
+        return LoggedResource(self._client(path), path, sleep=self._sleep, usage=self._usage)
 
     def __getattr__(self, name: str) -> Any:  # client.version, ... as proxmoxer has them
         """Anything else is the wrapped client's."""
@@ -81,11 +84,14 @@ class LoggedApi:
 class LoggedResource:
     """A resource whose calls are written to the debug log."""
 
-    def __init__(self, resource: Any, path: str, *, sleep: Callable[[float], None] = time.sleep) -> None:
-        """Wrap ``resource``, which lives at ``path``."""
+    def __init__(
+        self, resource: Any, path: str, *, sleep: Callable[[float], None] = time.sleep, usage: Usage | None = None
+    ) -> None:
+        """Wrap ``resource``, which lives at ``path``; ``usage`` counts the calls (None: not counted)."""
         self._resource = resource
         self._path = path
         self._sleep = sleep
+        self._usage = usage
 
     def get(self, **params: Any) -> Any:
         """GET, logged; tried again while it fails transiently (see ``is_transient``)."""
@@ -131,8 +137,12 @@ class LoggedResource:
             shown = redact(dict(params))
             log.debug("api %s %s %s failed after %.2f s: %s", method, self._path, shown, _since(started), exc)
             raise
-        log.debug("api %s %s %s (%.2f s)", method, self._path, redact(dict(params)), _since(started))
-        return result
+        else:
+            log.debug("api %s %s %s (%.2f s)", method, self._path, redact(dict(params)), _since(started))
+            return result
+        finally:
+            if self._usage is not None:
+                self._usage.request(_since(started), write=method != "GET")
 
 
 def is_transient(exc: Exception) -> bool:

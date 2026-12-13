@@ -53,6 +53,7 @@ The modules of `src/proxmox`.
 - [`proxmox.ssh_session`](proxmox.ssh_session.md): The SSH login to the node and running one command in its own channel (see `proxmox.ssh`).
 - [`proxmox.step_check`](proxmox.step_check.md): What a step of a plan may be: the check every kind of guest's `step_problem` is built on.
 - [`proxmox.tasks`](proxmox.tasks.md): Calls that change the node, and waiting for what they start: Proxmox tasks and CT states.
+- [`proxmox.usage`](proxmox.usage.md): What one command cost on the node: API requests and their time, and the time spent waiting for Proxmox tasks.
 - [`proxmox.validation_common`](proxmox.validation_common.md): Value rules that are not about one kind of guest: the block helpers of the validators, and checks of names, tags, descriptions, sizes, storages, volumes, MAC addresses, bridges, IP configuration and the limits of a network device (MTU, VLANs, rate).
 - [`proxmox.vm`](proxmox.vm.md): Loading of virtual machine (VM) definitions written in HCL2.
 - [`proxmox.vm_checks`](proxmox.vm_checks.md): Checks of the configured VM options against the node: does the storage exist, the bridge, the image, ...

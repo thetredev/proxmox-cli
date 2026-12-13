@@ -20,6 +20,7 @@ lazy from proxmoxer import ResourceException
 from proxmox.ct_state import Guest, GuestKind
 from proxmox.pve import Api, UnknownOutcome, is_transient
 from proxmox.report import sanitize
+from proxmox.usage import current as current_usage
 
 log = logging.getLogger(__name__)
 
@@ -257,15 +258,21 @@ def wait_for_task(api: Api, upid: str, timing: Timing = DEFAULT_TIMING) -> None:
             return None
         raise ApplyError(f"task failed ({exitstatus}){_task_log_tail(api, node, upid)}")
 
-    wait_until(
-        look,
-        timeout=timing.task_timeout,
-        timing=timing,
-        timed_out=lambda _seen: (
-            f"task {upid} did not finish within {timing.task_timeout:g} seconds; it may still be running on the node"
-        ),
-        error=TaskUnfinished,
-    )
+    usage = current_usage()
+    try:
+        wait_until(
+            look,
+            timeout=timing.task_timeout,
+            timing=timing,
+            timed_out=lambda _seen: (
+                f"task {upid} did not finish within {timing.task_timeout:g} seconds; "
+                "it may still be running on the node"
+            ),
+            error=TaskUnfinished,
+        )
+    finally:
+        if usage is not None:
+            usage.task(timing.monotonic() - started)
     log.debug("task %s finished (%.2f s)", upid, timing.monotonic() - started)
 
 

@@ -130,10 +130,10 @@ A resource whose calls are written to the debug log.
 #### `__init__`
 
 ```python
-def __init__(self, resource: Any, path: str, *, sleep: Callable[[float], None]=time.sleep) -> None
+def __init__(self, resource: Any, path: str, *, sleep: Callable[[float], None]=time.sleep, usage: Usage | None=None) -> None
 ```
 
-Wrap `resource`, which lives at `path`.
+Wrap `resource`, which lives at `path`; `usage` counts the calls (None: not counted).
 
 #### `get`
 

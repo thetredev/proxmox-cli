@@ -5,7 +5,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from proxmox import cli
+from proxmox.config import ConfigError, Environment
+from proxmox.lab import ENV_TOKEN_NAME, ENV_TOKEN_VALUE, ENV_USER, tls_environment
 from proxmox.snapshot import oldest_first
 
 CT_FILE = Path(__file__).resolve().parent / "ct" / "e2e.hcl"  # nesting is always enabled in it
@@ -38,6 +42,33 @@ def run(capsys: Any, *arguments: str) -> tuple[int, str]:
 def snapshot_lines(err: str) -> list[str]:
     """The snapshots a command announced (``--> snapshot: NAME, DESCRIPTION``)."""
     return [line for line in err.splitlines() if line.startswith(SNAPSHOT_LINE)]
+
+
+@dataclass(frozen=True, slots=True)
+class Lab:
+    api: str  # host:port of the API
+    ssh_port: int
+    host_keys: str  # known_hosts lines of the lab's SSH server
+
+
+def use_lab_env(lab: Lab, e2e_env: Environment, monkeypatch: pytest.MonkeyPatch) -> Lab:
+    """Set the lab's API login with ``monkeypatch`` (``lab_env``; a module-scoped fixture uses its own context)."""
+    token = e2e_env.get(ENV_TOKEN_VALUE)
+    if not token:
+        pytest.skip(f"set {ENV_TOKEN_VALUE} (an API token of the lab VM) to run this test")
+    monkeypatch.setenv("PROXMOX_HOST", lab.api)
+    monkeypatch.setenv("PROXMOX_USER", e2e_env.get(ENV_USER) or "root@pam")
+    monkeypatch.setenv("PROXMOX_TOKEN_NAME", e2e_env.get(ENV_TOKEN_NAME) or "proxmox-cli")
+    monkeypatch.setenv("PROXMOX_TOKEN_VALUE", token)
+    try:
+        tls = tls_environment(e2e_env)
+    except ConfigError as error:
+        pytest.fail(str(error))
+    for name, value in tls.items():
+        monkeypatch.setenv(name, value)
+    for name in ("PROXMOX_VERIFY_SSL", "PROXMOX_SSH_PUBKEY", "PROXMOX_SSH_USER", "PROXMOX_SSH_PORT"):
+        monkeypatch.delenv(name, raising=False)
+    return lab
 
 
 @dataclass
@@ -88,5 +119,9 @@ class Cts:
         return cli.main(["ct", "apply", str(diff), "--yes", *options]), config
 
     def destroy_all(self) -> None:
+        """Destroy the CTs of the test. Each is stopped at once first and without a snapshot: ``destroy`` alone
+        would shut a running CT down cleanly (``--force`` implies ``--yes``), and that waits for the guest, which is
+        slow on the software-emulated lab, and fails when it takes longer than Proxmox's timeout. The CT goes anyway."""
         for vmid in self.created:
+            cli.main(["-q", "ct", "stop", str(vmid), "--snapshots", "off"])  # a CT that does not exist: reported
             cli.main(["ct", "destroy", "--id", str(vmid), "--force"])

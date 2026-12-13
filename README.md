@@ -280,7 +280,7 @@ the progress; use `2>&1`.
 | Option | Short | |
 | --- | --- | --- |
 | `--help` | `-h` | show the help of the command (every command and subcommand has it) |
-| `--verbose` | `-v` | also show every API call and SSH command (secrets hidden), and the SSH library's log of how a login went |
+| `--verbose` | `-v` | also show every API call and SSH command (secrets hidden), the SSH library's log of how a login went, and at the end of a command one line with its API requests, the changes among them, the time in the API and the time spent waiting for tasks |
 | `--quiet` | `-q` | only warnings and errors, and the result |
 | `--debug` | | like `-v`, and where an error was raised; an unexpected error shows its traceback |
 | `--log-file PATH` | | also write everything, with timestamps, to that file: a record of what was done to the node |
@@ -718,7 +718,7 @@ scripts as root on it. So:
 - A diff file older than 24 hours is asked about before `ct apply` applies it (the node may have changed
   in ways the plan does not show). `--yes` (or `--force`) answers yes; without a terminal and without
   `--yes` the apply is an error. A plan made by the same command (`ct apply <config file> --plan`) is new.
-- A diff file is at most 64 MiB, and it is written readable by you only. It contains the root
+- A diff file is at most 8 MiB, and it is written readable by you only. It contains the root
   password if the configuration sets `password`; `password_env` and `password_file` (see
   `configs/ct.hcl`) keep the password out of the plan: it is read when the plan is applied.
 - The plan shows the bootstrap scripts it would run (first line, size and SHA-256 of each).
@@ -1239,7 +1239,7 @@ What the tool does and does not promise, in one place:
   configuration path is only used to plan a second round: if the file is not there, the tool asks for its
   path instead of searching for it.
 - **Sizes**: a configuration file may be at most 1 MiB, with at most 10,000 list items and map entries; a
-  diff file may be at most 64 MiB.
+  diff file may be at most 8 MiB.
 
 ## Wiki and Code Architecture
 

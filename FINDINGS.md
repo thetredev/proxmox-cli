@@ -69,7 +69,7 @@ Nothing was run beyond one in-process probe for finding 1 (deleted afterwards). 
 - Remote commands use `shlex.join`; scripts go on stdin; SSH host keys strict; key from the agent.
 - Destroy and raw-option steps tightly validated; `clean_env` strips API credentials before pyinfra.
 
-### Fix checklist
+### Fix checklist (done; 6 deferred)
 Each fix needs tests, README / `configs/ct.hcl` / AGENTS.md updates and `gen/genall.sh` as the last step.
 - [x] 1 steps vs desired: `apply._require_steps_of_desired` plans `desired` again and requires equal steps (digest aside) when the stored steps run (not with `--hcl` / `--replan`, which plan again anyway). It runs after `_validate_steps`, so a forged shape is still refused with its own message. `destroy_volumes` is still taken from the stored steps (it is the user's choice at plan time); a destroy step stays limited to a volume the diff removes and `_validate_destroy_step`'s checks.
 - [x] 2 redaction: names are matched by parts and words (`report.SECRET_PARTS`, `SECRET_WORDS`; `keyctl`, `ssh-public-keys` and `password_env` / `password_file` stay visible), and every value of `bootstrap.variables` is hidden.
@@ -129,7 +129,7 @@ Not reviewed: `ct_model.diff_config` / `complete_with_defaults` and the `*_param
 - Power commands and `destroy` use the guest's own status (`with_current_status`) instead of the lagging cluster list, and wait for the guest to really be stopped or gone.
 - The second round (`apply_again`) is bounded to one extra round and refuses when the config file changed.
 
-### Fix checklist
+### Fix checklist (done)
 - [x] C1 digest before snapshot: `apply._ConfigLock` (only with snapshots, only when a step carries a digest) compares the digest read before the snapshot with the one the run expects, which is refreshed after every step, so the run's own changes do not trip it. The window left open is the snapshot task itself: Proxmox holds the guest's lock while it runs, so a writer is refused then, and only the time between the digest read and the snapshot call is unguarded (a snapshot call has no digest parameter, so it cannot be closed from this side). Checked on the lab (PVE 9.3.1, a throw-away CT 9190 created and destroyed by a temporary probe test run through `docker/e2e-alpine.sh`; the probe is deleted):
   - the GET answers carry a `digest`: `firewall/options` (once), and each item of `rules`, `aliases` and `ipset` (the items of an ipset carry one too);
   - a `PUT firewall/options` with a wrong digest is refused (500 "detected modified configuration - file changed by other user? Try again."); with the digest read just before it, it is accepted and the options' digest moves;
@@ -197,7 +197,7 @@ Everything below is from reading; nothing was run. There is no lock of this tool
 - Power commands and `destroy` read the guest's own state, refuse a running guest or a wrong kind, and wait for the real final state.
 - Plan files are written atomically (temp file plus `os.replace`), so a reader never sees a partial diff file.
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] K1 see C1 (fixed by C1: the fresh digest is checked against the one the run expects, and firewall writes carry their own digests)
 - [x] K2 wait and retry on guest locks: `tasks.run_task` waits for a guest's `lock` to go (`_wait_for_unlock`, up to `Timing.lock_timeout` = 600 s, the holder named in the timeout message) and makes the call again, up to `MAX_LOCK_RETRIES` = 3 times. It covers every call that goes through `run_task` (apply steps, snapshots, power, destroy). Only a refusal that names a lock on a guest's own path is repeated, because Proxmox refuses it before it does anything.
 - [x] K3 refuse raw writes while `lock:` is set: the write script checks the main section (not the `[snapshot]` / `[pve:pending]` sections) for a `lock:` line after taking the flock, and exits 5 with "the CT is locked (<value>) by Proxmox; nothing was written" (`ssh.EXIT_LOCKED`). Tests run the script for real (`tests/test_ssh.py`).
@@ -254,7 +254,7 @@ Similarity of same-named functions (1.00 = identical text): `_validate_startup` 
 - The VM modules are about half the size of the CT modules for good reasons (no raw options, no mount-point / device handling, no bootstrap).
 - Fixes for security finding 1, C1, K2 and C4 live in the generic `apply` / `tasks` code and cover both kinds at once. K3 (raw writes) is CT only.
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] D1 one `step_problem`, shared helpers (done with security finding 1). `src/proxmox/step_check.py`: `check_step(step, node, vmid, spec)` with a `StepSpec` per kind (kind, shapes, numbered and disk patterns, whether a secret root password is allowed); `ct_params.step_problem` and `vm_params.step_problem` are now one line each. The helpers `_api_names` / `_api_pairs` and the validators (`_validate_startup`, `_validate_memory`, `_validate_networks`) were NOT moved: they differ per kind (the CT's `first=` order, the VM's disk and NIC sets and its own option names), so sharing them would hide the differences rather than remove a copy. Finding 1 status: its fix still holds (`apply._require_steps_of_desired` compares the steps with those `desired` gives, and it runs whether or not `--trust-plan` was given; `test_a_forged_create_step_is_refused_even_though_each_part_looks_fine`); `step_check` is the value-independent check in front of it, and now also refuses percent-encoded dot segments.
 - [x] D2 table-driven model skeleton. Second step: `canonicalize` and `config_from_api` of both kinds now use the shared steps in `model_common` (`canonical_scalars`, `canonical_blocks`, `labelled`, `read_scalars`: the scalars and the description rule, the single-section blocks, the labelled collections); tests in `tests/test_model_common.py`. What stays per kind, on purpose: the conversions that differ (CT: `lxc` raw lines, `devN`, bootstrap script order, DNS domains, `mp`/`net` slots; VM: disks and CD-ROM skipping, MAC addresses and models, `boot` order, `hotplug`, EFI and TPM disks). A new plain option is a schema entry only, as before. A new block or collection still needs one line in each kind's `canonicalize` and `config_from_api`. First step (earlier): `layout.py` `src/proxmox/layout.py`: `Layout`, `Item`, `diff_layout` and `complete_layout` are the one skeleton (scalars, create-only keys, blocks, items with their defaults, resets, then the firewall) that `ct_model.diff_config` / `complete_with_defaults` and `vm_model.diff_config` / `complete_with_defaults` now call; the VM's disk comparison is an `Item` `compare`. Tests: the existing model tests cover both kinds through these functions; the full suite passes.
 - [x] D3 `GuestKind.command` in `report_kept` and `--snapshots` help, test for both kinds (`test_snapshot.py`, `test_cli_vm.py`)
@@ -313,7 +313,7 @@ Run offline: `proxmox vm init` / `ct init` into bad directories, `ct validate` o
 - Plan files and the plan key are created with restrictive modes; `write_plan` replaces the target atomically.
 - `Snapshots.run` names kept snapshots on every failure path it can see (status or exception, including `KeyboardInterrupt`).
 
-### Fix checklist
+### Fix checklist (done)
 - [x] R1 API timeout setting, retry GETs, wording for writes: `PROXMOX_API_TIMEOUT` (seconds, 1 to 3600, default 60; the connect timeout is 10 s, `pve.CONNECT_TIMEOUT`), passed to proxmoxer as `(connect, read)`. A GET that gets no answer or a 5xx is tried up to `GET_ATTEMPTS` = 3 times, pauses of 1 s and 2 s (`GET_PAUSE`, injectable `sleep`). A change (POST / PUT / DELETE) is never repeated; one that gets no answer raises `pve.UnknownOutcome`: "POST <path> got no answer (...): it may or may not have taken effect; check the state of the guest before repeating the command", which `run_task` wraps with the failure text. Done (option b, decided with the owner): after a change gets no answer, `tasks.run_task` reads the guest once more and reports what it shows (`_state_now`): a settings write names the settings already in place or not as written, a guest delete says whether the guest is gone. A read that fails too leaves the error as it was. The change itself is still never repeated. Tests: `tests/test_tasks.py` (the last six tests). Tests: `tests/test_pve.py`, `tests/test_config.py`, `tests/test_tasks.py`.
 - [x] R2 SIGTERM / SIGHUP handlers: `interrupts.py` raises `Terminated`, a `KeyboardInterrupt`, while a command runs, so the cleanup that handles Ctrl-C (bootstrap's unmount, the kept snapshots, `ApplyInterrupted`) runs for them too; exit 143 (SIGTERM) / 129 (SIGHUP). Tests: `tests/test_interrupts.py` (a real `SIGTERM` to the process; handlers restored), `test_cli.py` (exit status, cleanup ran), `test_apply.py` (status carried by `ApplyInterrupted`). Limit: a second signal during the cleanup raises again inside it, as a second Ctrl-C does.
 - [x] R3 node-side `timeout` for bootstrap scripts: every script runs as `timeout -k 10 <seconds> ...` on the node, the tool waits 30 s longer, status 124 is reported as "ran longer than N seconds and was stopped on the node". Unmount: a failure after good scripts is an error (`pct unmount N failed ...; run pct unmount N`); after a failed script it is logged and the script's error is raised. Limits: a `boot` script runs under `pct exec`, so the node's stop ends that client but may leave processes started inside the CT running; a script that exits 124 itself is reported the same way; `timeout` must exist on the node (coreutils, standard on PVE).
@@ -362,7 +362,7 @@ Result: 19 of 20 mutants were killed, by a test that names the behaviour (for ex
 - The coverage gate (98, at 100 % lines and branches) plus schema-exhaustiveness tests (`assert_uses_every_schema_option`, `test_schema.py`) keep new options from being added without tests.
 - The end-to-end suite is large and organised by risk (snapshots, command paths, `--hcl`, VMs); AGENTS.md names what is not yet run (VM power commands, VM snapshot / rollback).
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] T1 tests for `..` and other path tricks, both kinds (`tests/test_step_check.py`: every call shape of both kinds with `..`, `%2e%2e` (any case), `.%2e`, `%2f..`, `%5c..`, an empty segment and a slash inserted at every position; disabling the guard makes 4 of them fail). Finding: `%2e%2e` in an alias or ipset name was accepted before; it is refused now (the guard decodes each segment first).
 - [x] T2 stateful `FakeApi` (also unblocks C6, C1, K1-K3): config, resize, firewall and create writes with the digest lock, a guest's `lock` (also the ones Proxmox's own snapshot / rollback / create tasks hold), tasks, snapshots, start / stop / shutdown / reboot and destroy are done (`tests/stateful_pve.py`), and every write is checked against the API schema gathered from the lab (`tests/pve_api_data.py`, `tests/pve_api_gather.py`; Proxmox VE 9.3.1, 2026-12-13T14:31:15Z; regenerate with `pytest --end-to-end-only --write-api-schema`, developer-only; `tests/e2e/test_lab_api_schema.py` fails when the lab's schema differs from the file). Not done: a `backup` lock (no backup call is modelled), formats the schema names but does not spell out (only the ones `pve_api_schema.py` implements are checked), and the other calls (migrate, clone, move disk).
 - [x] T3 write the new expectations before changing C1, R1, R2, R4. Checked before the changes were made: each of them already has its expectation in the suite, so nothing was left to write: C1 `test_snapshot.py::test_every_step_of_an_update_is_guarded_and_the_digest_follows_the_snapshot` (the digest is refreshed after the snapshot), R1 `test_pve.py` (the timeout tuple, retries of GETs, `UnknownOutcome` for a change with no answer), R2 `test_interrupts.py` (`Terminated`, exit 128 + signal), R4 `test_cli.py` (an `OSError` is `error: <path>: <reason>`, exit 1).
@@ -420,7 +420,7 @@ Facts:
 - The wheel is minimal and clean; the version works from git and from an sdist.
 - Direct dependencies are declared and used, with no reliance on transitive imports except `setuptools_scm` (DP4).
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] DP1 explicit sdist include list
 - [x] DP2 upper bounds (`paramiko<6`, `proxmoxer<3`, `pyinfra<4`, `python-hcl2<9`) and lower bounds on the dev tools, so `uv sync --resolution lowest-direct` installs; the suite passes there (4687 passed, measured in a copy of the repository). The CI jobs are written as commented-out jobs at the bottom of `.gitlab-ci.yml` (`unit-tests-lowest`, `upgrade-lock-and-test`), meant for the future; they are not active. The upgrade job tests the new lock but does not yet open a merge request with it.
 - [x] DP3 `tests/test_library_internals.py` checks the real proxmoxer, paramiko and pyinfra classes and signatures the code uses (no network)
@@ -485,7 +485,7 @@ Results of the nine probes:
 - `from_payload` is strict about types (`_expect`), the action, the kind and the shape of changes, checks and steps, so a malformed payload cannot reach `apply`.
 - A plan of the other kind of guest, or of an unknown kind, is refused with a clear message.
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] PF1 `tests/golden/plan-v5.bin` (loads, and is written again byte for byte) and `EXPECTED_FORMAT_TAG` (the pin; its failure message says what to do). Version is 5.
 - [x] PF2 (accepted gap, decided with the owner) the payload carries `format`, a digest of the plan fields, `GUEST_KINDS` and both option tables (`planfile.format_tag`); a file whose tag differs is refused as "made by another version: make the plan again" (after the signature, before anything is read from it). **Not covered:** changes to the canonical-form code (`ct_model.canonicalize`, `vm_model`) alone. The golden file and the `desired` check catch those in the test suite; at runtime a plan made before such a change is still refused only as false drift or as "desired state is not what its configuration gives". Adding a canonical sample to the tag was not done, since it would pull the model modules into `planfile`.
 - [x] PF3 a newer header version says "made by a newer proxmox-cli ... upgrade this tool"; an older one says "make the plan again". The payload's own version is checked against the header, as before.
@@ -536,7 +536,7 @@ Reviewed by reading: `ct_validation.render_script` and the bootstrap command bui
 - Types: 0 crashes outside `ConfigError` in 2,882 type mutations; booleans, floats and negative numbers are accepted only where the option is of that type.
 - A NUL byte in a host name is rejected with a clear message; include loops are detected and named; duplicate blocks are rejected; the 8,192-character limit on text works.
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] H1 no token text in parse errors (done: a syntax error says `syntax error at line N, column M` only, and a file that is not UTF-8 says so without its bytes). Confinement of includes (the fix suggested above) was **not** adopted: the owner wants system-wide HCL files includable, as with C's `#include`, so absolute paths and `..` stay allowed. The remaining risk is what the finding describes: an include of a secret file reads it, which the owner accepts as the price of that feature; only a parse error would have shown its content, and that is gone.
 - [x] H2 size limit before parsing: `MAX_CONFIG_BYTES` (1 MiB) per file, read with a bound before parsing; `MAX_CONFIG_VALUES` (10,000 list items and map entries per file, counted after parsing, iteratively) instead of per-field caps, which covers `environment`, `tags`, `bootstrap.variables` and the rest in one rule (see M1).
 - [x] H3 upper bounds: `check_int` without a maximum ends at `MAX_INT` (2**53, the largest exact JSON number), and its message says so; `rate_limit` has a ceiling of 1000000 MB/s (`MAX_RATE_LIMIT`, documented in `configs/ct.hcl` and `configs/vm.hcl`); `planfile.dumps` turns a number msgpack cannot store into `PlanFileError`. Tests: `test_validation_common.py`, `test_ct_validation.py`, `test_vm_validation.py`, `test_planfile.py`.
@@ -601,10 +601,10 @@ Until the fixes land, the text should say what is true (or the code should be fi
 - Docstrings: every public module, class, function and method has one (`ruff D100-D107` clean); none refers to a name that no longer exists.
 - The documented tool chain claims (lint, types, 100 % coverage, gate 98) are true.
 
-### Fix checklist (not started)
+### Fix checklist (done; DA1 deferred)
 - [-] DA1 deferred to v0.2.0 (see security finding 6)
 - [x] DA2 CI paragraph (real job names, the e2e job is commented out) and the D100-D107 rules in `AGENTS.md`
-- [x] DA3 reworded: README diff files, "Safe by default", the SSH command timeout, and the AGENTS error-handling and `--trust-plan` statements (the code is unchanged; R4, H3, H5 are still open and named where the text says so)
+- [x] DA3 reworded: README diff files, "Safe by default", the SSH command timeout, and the AGENTS error-handling and `--trust-plan` statements (the code is unchanged; the R4, H3 and H5 fixes are their own entries)
 - [x] DA4 the rollback command comes from `GuestKind.command` for `--snapshots` help, the kept-snapshot message and the `snapshot.py` docstring; `gen/genall.sh` run
 - [x] DA5 the short-option table lists every short option of `ct` and `vm`
 - [x] DA6 the four corrections (`import` default name, check-then-write wording, known_hosts, apply.py steps)
@@ -687,12 +687,12 @@ Host: 16 CPUs, 31 GB RAM, rootless podman, lab image on local disk. One run per 
 - The lazy-import rule works: offline commands do not load `requests`, `paramiko`, `proxmoxer` or `msgpack`.
 - Task polling starts early (0.25 s) and backs off, and `wait_for_task` has a task timeout (1,800 s default).
 
-### Fix checklist (not started)
+### Fix checklist (partly done: P4 is open)
 - [x] P1 polling schedule: 0.25 s pauses for the first 2 s (was 0.25, 0.5, 1, 2 s: a task that ended at 0.8 s was seen at 1.75 s), 0.5 s until 10 s, then doubling to the 2 s cap. Costs more cheap GETs in the first 10 s of a wait; a task that ends after 10 s is seen up to 2 s late, as before. Not done: fewer snapshot tasks (kept on purpose: the safety is the point); real task durations are still unmeasured (P5). Tests: `test_tasks.py` (the schedule, the lock wait).
 - [x] P2 the four firewall lists (options, rules, aliases, IP sets) are read at the same time, on `FIREWALL_READS` = 4 threads (`ct_state._read_firewall`); the IP set details follow their list. Tests: `test_ct_state.py` (a barrier shows the four reads overlap; a failed read raises). Risk to check on a real node: the threads share one proxmoxer client and its requests session; only GETs run there, and requests sessions are generally fine for that, but this is not proven. Not done: the node-wide lists (`nodes`, `storage`, `network`, firewall groups) are still read once per check.
 - [x] P3 `hcl2` (with `lark`) and `dotenv` are `lazy import`s; `--help`, `version` and `import proxmox.cli` load neither. `import proxmox.cli` went from about 86-110 ms to about 81 ms in a measurement of 7 runs (median), so the gain is small. Tests: `test_cli.py`.
-- [ ] P4 faster e2e teardown, shared CTs in the snapshot tests
-- [ ] P5 a summary line (requests, time in API, time waiting); collect real task durations with `-v --log-file` first
+- [~] P4 faster e2e teardown, shared CTs in the snapshot tests. Shared: the four power tests (`test_lab_snapshots.py`) now use one CT (90011, module scope, `power_ct`), each starting with `stop` or `start --snapshots off` and asserting no snapshot is left. Not shared, on purpose: the bootstrap tests (bootstrap runs once, at creation) and the change tests (exact step counts on a fresh CT) each need their own create. Done: `Cts.destroy_all` stops each CT first (`ct stop --snapshots off`), so the destroy no longer waits for a clean shutdown, which `destroy --force` (implies `--yes`) would start and which fails on the software lab when it takes longer than Proxmox's 60 s timeout; `tests/test_e2e_cts.py` checks the order. Tests: `test_e2e_cts.py`. E2e run by hand on the host (KVM, the lab VM): `tests/e2e/test_lab_snapshots.py` 15 passed in 262.8 s. Two things it showed and that are fixed: a module-scoped fixture runs outside the per-test isolation, so it must chdir to an empty directory with its own `XDG_CONFIG_HOME` (the repository's `.env` holds the developer's API token), and the lab's SSH key has to be in the agent.
+- [x] P5 a summary line per command (`usage.py`): API requests and changes, time in the API, tasks waited for and the time waiting; logged at debug level when the command ends (`-v` or `--log-file`). The real task durations for P1 can now be read from that log. Tests: `test_usage.py`, `test_pve.py`, `test_cli.py`.
 
 
 ## Memory pass (done)
@@ -743,11 +743,11 @@ The tool is short-lived, so only peak size matters, not leaks.
 - No module-level caches or growing global state (short-lived process), the plan key and the config digest are small.
 - Parsing a config reads each file once (`load_ct_config_with_digest`).
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] M1 file size limit before parsing, entry caps: the same limits as H2. A 20 MiB file is refused after reading 1 MiB + 1 byte, before parsing.
 - [x] M2 include cache, depth and file count limits: a file is loaded and merged once per configuration (`_Loader`, the cache of finished loads; loops are still detected while a file is in progress), `MAX_INCLUDE_DEPTH` 16, `MAX_INCLUDED_FILES` 64.
 - [x] M3 keep only the tail of remote output (security item 5: `_Stream` keeps the last 1 MiB)
-- [ ] M4 lower `MAX_PLAN_SIZE` (optional)
+- [x] M4 `MAX_PLAN_SIZE` lowered from 64 MiB to 8 MiB (a real plan is a few KiB); README and `tests/test_planfile.py` updated.
 
 
 ## Follow-up pass: modules no earlier pass reviewed (done)
@@ -807,7 +807,7 @@ Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an inte
 - `remote`: the node login uses `IdentitiesOnly` with the public key and `StrictHostKeyChecking=yes`, and the remote command is `shlex.join`ed after `--`.
 - `configure`: `clean_env` strips the token by name and by suffix (`*_TOKEN_VALUE`). `.env` values never enter `os.environ`, so they cannot leak to pyinfra (`grep` finds no `os.environ[...] =` or `putenv`). The inventory probe runs in `python -I`.
 
-### Fix checklist (not started)
+### Fix checklist (done)
 - [x] U1 explicit host-key policy for SSH to the CT: `ssh_strict_host_key_checking=yes` is passed to pyinfra for the SSH path (it was pyinfra's `accept-new`); `--accept-new-host-key` (`ct configure`, `ct apply --configure`) opts in for a CT just created; the README documents both paths. Tests: `test_configure.py` (argv of both policies, a `pct` login stays strict), `test_cli_configure.py` and `test_cli_plan.py` (the flag reaches `configure`). Also done (second round): the static addresses of the CT's configuration (`ip=` of its `netN` lines, `configured_addresses`) are probed before the reported ones (`find_ssh_address`); pyinfra gets `ssh_look_for_keys=false`, so `~/.ssh/id_*` are no longer offered (the agent still is, pyinfra's `ssh_allow_agent`, since the tool cannot pick one agent key without reading a private key). Tests: `test_configure.py` (parsing, preference order, pct node check), `test_remote.py` (`ct exec` refused before running).
 - [x] U2 the SSH login's node is checked against the guest's: `NodeShell.ensure_node` reads `readlink /etc/pve/local` once; raw-option writes refuse a guest on another node, and `apply` does so before any change when it needs SSH or creates a CT with a `bootstrap` block; `bootstrap_ct` checks before mounting. Tests: `test_ssh.py` (lookup once, refusal before read or write, unnamable node), `test_apply.py` (refused before the first change; a plan without SSH is not checked), `test_bootstrap.py`. Also done (second round): `ct exec --via pct` and `ct configure --via pct` run the same node check before a pct login (`check_node`), so a wrong node is named by the tool, not by `pct`. Not done: the lock-file point of U2 (`/run/lock/lxc` is per node, the lock Proxmox takes is on the guest's node) is only avoided by refusing, not fixed. The `/etc/pve/local` behaviour is from PVE's layout and is not yet run on a node: the next lab run should confirm it.
 - [x] U3 `ct plan -o -` refuses a terminal on standard output and `ct apply -` / `ct diff -` one on standard input, before connecting; the success message says "Plan written to standard output". Tests in `test_cli_plan.py`.
@@ -817,17 +817,25 @@ Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an inte
 
 ## Summary of the analysis
 
-All areas of `FINDINGS.md` are analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist. `[x]` means fixed, `[-]` deferred on purpose. What is left:
+Every area is analysed, and the follow-up pass (U1-U5) covered the modules no area had reviewed. Each finding has a fix checklist, where `[x]` means fixed, `[~]` partly done and `[-]` deferred on purpose. The checklists are the source of truth: when a summary and a checklist disagree, the checklist wins. A "Not done" note inside a `[x]` item is a real open point, and it is listed below, not counted as fixed.
 
-Still open, in a suggested order:
-1. Performance and developer experience: P4 (faster e2e teardown, shared CTs in the snapshot tests), P5 (a summary line of requests and time; collect the real task durations first), M4 (lower `MAX_PLAN_SIZE`, optional).
-2. CI, all commented out at the bottom of `.gitlab-ci.yml` (meant for the future, not run):
-   - DP2: `unit-tests-lowest` (the suite on the lowest allowed versions) and `upgrade-lock-and-test` (a scheduled lock upgrade and suite run). The upgrade job does not yet open a merge request with the new `uv.lock`.
-   - DP6: `audit` (a scheduled, non-blocking `uv audit`) is accepted by the owner. Still open: a renovate-style update bot and pinning the container images by digest, both tied to a release job that does not exist yet.
+Open in the code (each with its reason):
+1. P4, partly done: the four power tests of `test_lab_snapshots.py` share one CT (`power_ct`), and `Cts.destroy_all` stops a CT before destroying it. The bootstrap and change tests keep their own create, on purpose (bootstrap runs once, at creation; the change tests assert exact step counts on a fresh CT). The speed-up is not measured against a baseline.
+2. P1: no fewer snapshot tasks (kept on purpose: the safety is the point). The real task durations are not measured yet; P5 now logs a summary per command, so `-v --log-file` on a run gives them.
+3. P2: the node-wide lists (`nodes`, `storage`, `network`, firewall groups) are still read once per check. The four parallel firewall reads share one requests session; that is not yet shown safe on a real node.
+4. PF6: `ct diff` does not show the age of a stored plan, and there is no replay check against a node that was reverted.
+5. C1: the time between the digest read and the snapshot call stays unguarded. The snapshot API has no digest parameter, so this cannot be closed from this side.
+6. K8: no per-guest lock. Two `ct configure` runs on one CT can still overlap (the README says to run one change per guest at a time).
+7. DP6: no update bot, and the container images are not pinned by digest. Both belong to a release job that does not exist yet.
 
 Deferred on purpose:
 - Security finding 6 and DA1: lab credentials in `.gitlab-ci.yml`, until v0.2.0.
 
-Accepted gaps (decided with the owner, recorded in their entries, no action planned):
-- PF2: the plan format tag does not cover the canonical-form code (`canonicalize`). A change there is caught by the golden file and the tests, not at runtime.
+Accepted gaps (decided with the owner, recorded in their entries):
+- PF2: the plan format tag does not cover the canonical-form code (`ct_model.canonicalize`); a change there is caught by the golden file and the tests, not at runtime.
 - C5: under `--trust-plan`, a forged plan can still choose the config path. The result is planned and validated again.
+
+CI, all commented out at the bottom of `.gitlab-ci.yml` (written for the future, not run):
+- DP2: `unit-tests-lowest` (the suite on the lowest allowed versions) and `upgrade-lock-and-test` (a scheduled lock upgrade and suite run). The upgrade job tests the new lock but does not open a merge request with it.
+- DP6: `audit` (scheduled, non-blocking `uv audit`), accepted by the owner.
+- The end-to-end jobs (`.test`, `test:lab`, `test:end2end`) are commented out too.

@@ -464,3 +464,13 @@ def test_debug_re_raises_a_file_system_error(monkeypatch):
         match=r"\[Errno 13\] Permission denied: '/x'",
     ):
         cli.main(["--debug", "version"])
+
+
+def test_verbose_ends_with_a_summary_of_the_command(pve_env, fake_proxmox_api, monkeypatch, capsys):
+    monkeypatch.setattr(commands, "create_client", lambda config: LoggedApi(FakeApi(alma_responses())))
+    capsys.readouterr()
+
+    assert cli.main(["-v", "ct", "start", "100"]) == 0  # it already runs: reads only
+
+    err = capsys.readouterr().err
+    assert "debug: command finished: " in err and "API requests (0 changes)" in err

@@ -25,6 +25,7 @@ from proxmox.pve import UnknownOutcome
 from proxmox.report import Reporter, configure_logging, sanitize
 from proxmox.ssh import ShellError
 from proxmox.tasks import ApplyError
+from proxmox.usage import collecting
 
 EXIT_ERROR = 1
 EXIT_INTERNAL = 2
@@ -59,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_arguments(arguments)
     args.yes, args.force = options.yes, options.force
     try:
-        with termination_signals_as_interrupts():
+        with termination_signals_as_interrupts(), collecting():  # collecting: the debug summary (proxmox.usage)
             return getattr(commands, commands.COMMANDS[args.run])(args, Reporter(options.verbosity))
     except ApplyInterrupted as exc:
         _report(exc, options)

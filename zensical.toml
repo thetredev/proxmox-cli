@@ -66,6 +66,7 @@ nav = [
             { "proxmox.ssh_session" = "reference/proxmox.ssh_session.md" },
             { "proxmox.step_check" = "reference/proxmox.step_check.md" },
             { "proxmox.tasks" = "reference/proxmox.tasks.md" },
+            { "proxmox.usage" = "reference/proxmox.usage.md" },
             { "proxmox.validation_common" = "reference/proxmox.validation_common.md" },
             { "proxmox.vm" = "reference/proxmox.vm.md" },
             { "proxmox.vm_checks" = "reference/proxmox.vm_checks.md" },

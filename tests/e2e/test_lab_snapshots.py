@@ -1,15 +1,21 @@
 """Every variant of the snapshots, against the Proxmox lab VM (``pytest --end-to-end``; developers only).
 
-Each test uses its own container ID (90001, 90002, ...), so the tests never share a CT and none depends on
-what another left behind. The lab's API token needs VM.Snapshot, and the storage has to be able to snapshot.
+Each test uses its own container ID (90001, 90002, ...), so none depends on what another left behind, with one
+exception: the four power tests share container 90011 (``power_ct``). A shared CT is only ever reset by a command
+the test starts with (``stop`` or ``start``, both without snapshots), and each test asserts that no snapshot is left
+before it begins. The lab's API token needs VM.Snapshot, and the storage has to be able to snapshot.
 """
 
 import re
+from collections.abc import Iterator
 
 import pytest
 
-from e2e_cts import SNAPSHOT_LINE, run, snapshot_lines
+from e2e_cts import SNAPSHOT_LINE, Cts, LabApi, run, snapshot_lines, use_lab_env
 from proxmox import cli
+from proxmox.config import Settings
+from proxmox.lab import ENV_STORAGE, ENV_TEMPLATE
+from proxmox.pve import create_client
 
 # TLS is never verified in these tests (like curl -k), so urllib3 warns on every request
 pytestmark = pytest.mark.filterwarnings("ignore::urllib3.exceptions.InsecureRequestWarning")
@@ -187,56 +193,101 @@ def test_rollback_refuses_what_cannot_be_done(cts, lab_api, capsys):
 
 # --- the power commands -----------------------------------------------------------------------------
 
+POWER_VMID = 90011  # shared by the four power tests below (power_ct)
 
-def test_power_commands_snapshot_atomically_and_skip_what_changes_nothing(cts, lab_api, capsys):
-    assert cts.create(90011, MEMORY)[0] == 0
 
-    status, err = run(capsys, "ct", "start", "90011")
+@pytest.fixture(scope="module")
+def power_ct(lab, e2e_env, tmp_path_factory) -> Iterator[tuple[Cts, LabApi]]:
+    """One container for the power tests, created once for the module and destroyed when they are over.
+
+    The lab login is set for the whole module (``use_lab_env`` with a context of its own, since the per-test
+    ``lab_env`` is function-scoped). Each test begins with a command that puts the CT in the state it needs.
+    """
+    directory = tmp_path_factory.mktemp("power")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        # what the per-test fixture of tests/conftest.py does: an empty directory (no .env of the repository, which
+        # holds the developer's own API token) and a plan key of the test's own
+        monkeypatch.chdir(directory)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(directory / "xdg-config"))
+        use_lab_env(lab, e2e_env, monkeypatch)
+        template, storage = e2e_env.get(ENV_TEMPLATE), e2e_env.get(ENV_STORAGE)
+        if not template or not storage:
+            pytest.skip(f"set {ENV_TEMPLATE} and {ENV_STORAGE} to run tests that create containers")
+        made = Cts(template, storage, directory)
+        try:
+            assert made.create(POWER_VMID, MEMORY)[0] == 0
+            client = create_client(Settings.from_env().pve)
+            yield made, LabApi(client, client("nodes").get()[0]["node"])
+        finally:
+            made.destroy_all()
+
+
+@pytest.fixture
+def power(power_ct, lab_env) -> LabApi:
+    """The shared CT, checked to have no snapshot left by an earlier test; the API for the asserts."""
+    _, lab_api = power_ct
+    assert lab_api.snapshots(POWER_VMID) == []
+    return lab_api
+
+
+def stopped(capsys) -> None:
+    """Make the shared CT stopped, without a snapshot (a test that needs it so starts with this)."""
+    assert run(capsys, "ct", "stop", str(POWER_VMID), "--snapshots", "off")[0] == 0
+
+
+def running(capsys) -> None:
+    """Make the shared CT running, without a snapshot (a test that needs it so starts with this)."""
+    assert run(capsys, "ct", "start", str(POWER_VMID), "--snapshots", "off")[0] == 0
+
+
+def test_power_commands_snapshot_atomically_and_skip_what_changes_nothing(power, capsys):
+    stopped(capsys)
+
+    status, err = run(capsys, "ct", "start", str(POWER_VMID))
     assert status == 0, err
     assert len(snapshot_lines(err)) == 1 and "Removed snapshot proxmox-" in err
 
-    status, err = run(capsys, "ct", "start", "90011")  # it runs already
+    status, err = run(capsys, "ct", "start", str(POWER_VMID))  # it runs already
     assert status == 0, err
     assert snapshot_lines(err) == [] and "already running" in err
 
-    status, err = run(capsys, "ct", "shutdown", "90011")
+    status, err = run(capsys, "ct", "shutdown", str(POWER_VMID))
     assert status == 0, err
     assert len(snapshot_lines(err)) == 1
 
-    status, err = run(capsys, "ct", "stop", "90011")  # it is stopped already
+    status, err = run(capsys, "ct", "stop", str(POWER_VMID))  # it is stopped already
     assert status == 0 and snapshot_lines(err) == [] and "already stopped" in err
-    assert lab_api.snapshots(90011) == []
+    assert power.snapshots(POWER_VMID) == []
 
 
-def test_a_nested_power_command_removes_its_snapshot_at_the_end(cts, lab_api, capsys):
-    assert cts.create(90012, MEMORY)[0] == 0
+def test_a_nested_power_command_removes_its_snapshot_at_the_end(power, capsys):
+    stopped(capsys)
 
-    status, err = run(capsys, "ct", "start", "90012", "--snapshots", "nested")
+    status, err = run(capsys, "ct", "start", str(POWER_VMID), "--snapshots", "nested")
 
     assert status == 0, err
     assert len(snapshot_lines(err)) == 1 and "Removed the snapshots of this run." in err
-    assert lab_api.snapshots(90012) == []
+    assert power.snapshots(POWER_VMID) == []
 
 
-def test_a_power_command_without_snapshots(cts, lab_api, capsys):
-    assert cts.create(90013, MEMORY)[0] == 0
+def test_a_power_command_without_snapshots(power, capsys):
+    stopped(capsys)
 
-    status, err = run(capsys, "ct", "start", "90013", "--snapshots", "off")
+    status, err = run(capsys, "ct", "start", str(POWER_VMID), "--snapshots", "off")
 
     assert status == 0, err
     assert SNAPSHOT_LINE not in err
-    assert lab_api.snapshots(90013) == []
+    assert power.snapshots(POWER_VMID) == []
 
 
-def test_a_restart_is_snapshotted_too(cts, lab_api, capsys):
-    assert cts.create(90014, MEMORY)[0] == 0
-    assert run(capsys, "ct", "start", "90014", "--snapshots", "off")[0] == 0
+def test_a_restart_is_snapshotted_too(power, capsys):
+    running(capsys)
 
-    status, err = run(capsys, "ct", "restart", "90014")
+    status, err = run(capsys, "ct", "restart", str(POWER_VMID))
 
     assert status == 0, err
     assert len(snapshot_lines(err)) == 1
-    assert lab_api.snapshots(90014) == []
+    assert power.snapshots(POWER_VMID) == []
 
 
 # --- ct configure -----------------------------------------------------------------------------------

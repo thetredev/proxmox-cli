@@ -3,7 +3,7 @@ import requests
 from proxmoxer import ResourceException
 
 from fake_pve import FakeApi
-from proxmox import pve
+from proxmox import pve, usage
 from proxmox.config import ConfigError, PveConfig
 from proxmox.pve import LoggedApi, UnknownOutcome, create_client, get_version, is_transient
 
@@ -215,3 +215,20 @@ def test_a_change_that_is_answered_returns_the_answer():
     api = LoggedApi(FakeApi({"POST nodes/pve/lxc": "UPID:x"}))
 
     assert api("nodes/pve/lxc").post(vmid=100) == "UPID:x"
+
+
+def test_calls_are_counted_in_the_usage_of_the_command_that_made_the_client():
+    with usage.collecting() as collected:
+        api = LoggedApi(FakeApi({"nodes": [{"node": "pve"}], "POST nodes/pve/lxc": "UPID:x"}))
+    api("nodes").get()
+    api("nodes/pve/lxc").post(vmid=100)
+    with pytest.raises(ResourceException):
+        api("missing").get()  # a call that fails is a request too
+
+    assert (collected.requests, collected.writes) == (3, 1)
+    assert collected.api_seconds >= 0.0
+
+
+def test_a_client_made_outside_a_command_counts_nothing():
+    api = LoggedApi(FakeApi({"nodes": []}))
+    assert api("nodes").get() == []

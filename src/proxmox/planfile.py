@@ -54,7 +54,7 @@ from proxmox.validation_common import DOMAIN_LABEL
 
 MAGIC = b"PVEPLAN\x00"
 _HEADER = struct.Struct(">H32s32s")
-MAX_PLAN_SIZE = 64 * 1024 * 1024  # bytes; piping in the wrong thing fails fast
+MAX_PLAN_SIZE = 8 * 1024 * 1024  # bytes; a real plan is a few KiB, so anything bigger is the wrong file
 MAX_PLAN_AGE = timedelta(hours=24)  # an older diff file is asked about before it is applied (PF6)
 KEY_SIZE = 32
 
