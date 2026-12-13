@@ -350,15 +350,15 @@ def test_a_dangling_link_in_place_of_the_key_is_an_error_not_an_endless_loop(tmp
     assert not (tmp_path / "nowhere").exists()  # nothing was written through the link
 
 
-def test_a_key_made_somewhere_unwritable_is_an_error(tmp_path):
-    read_only = tmp_path / "read-only"
-    read_only.mkdir(mode=0o500)
+def test_a_key_made_somewhere_unwritable_is_an_error(tmp_path, monkeypatch):
+    # Not a read-only directory: root (as in CI) writes there anyway. The refusal is simulated where the key is made.
+    def refuse(**_):
+        raise PermissionError(13, "Permission denied")
 
-    try:
-        with pytest.raises(PlanFileError, match="cannot create the plan key"):
-            load_or_create_key(read_only / "plan.key")
-    finally:
-        read_only.chmod(0o700)
+    monkeypatch.setattr(planfile.tempfile, "mkstemp", refuse)
+
+    with pytest.raises(PlanFileError, match=r"cannot create the plan key.*Permission denied"):
+        load_or_create_key(tmp_path / "plan.key")
 
 
 def test_a_key_of_another_user_is_not_trusted(tmp_path, monkeypatch):
