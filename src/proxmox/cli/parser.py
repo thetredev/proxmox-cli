@@ -652,6 +652,18 @@ def _add_diff(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> None
         parser.set_defaults(hcl=None)  # a VM has no parts to pick
 
 
+def _add_accept_new_host_key(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--accept-new-host-key",
+        action="store_true",
+        help=(
+            "with --configure, and when the CT is reached over SSH: accept a host key the CT has not shown before "
+            "and save it to known_hosts (for a CT that was just created). Without it the key must already be known: "
+            "a CT whose key is not in known_hosts is refused"
+        ),
+    )
+
+
 def _add_ct_apply_options(parser: argparse.ArgumentParser) -> None:
     """The options of ``ct apply`` that only a CT has: the bootstrap, ``--configure`` and ``--hcl``."""
     parser.add_argument(
@@ -713,6 +725,7 @@ def _add_ct_apply_options(parser: argparse.ArgumentParser) -> None:
         metavar="SECONDS",
         help=f"with --configure: {_WAIT_TIMEOUT_HELP}",
     )
+    _add_accept_new_host_key(parser)
     parser.add_argument(
         "--hcl",
         action="append",
@@ -776,6 +789,7 @@ def _add_apply(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> Non
             ping=INTERNET_HOST,
             wait_timeout=DEFAULT_WAIT_TIMEOUT,
             hcl=None,
+            accept_new_host_key=False,
         )
     parser.add_argument(
         "--replan",
@@ -850,6 +864,7 @@ def _add_configure(commands: argparse._SubParsersAction) -> None:
         metavar="PORT",
         help="SSH port (generated inventory; default: 22)",
     )
+    _add_accept_new_host_key(parser)
     parser.add_argument(
         "--wait-timeout",
         type=bounded_int(0),

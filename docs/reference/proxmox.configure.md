@@ -29,6 +29,7 @@ gevent on import, which would affect proxmoxer, requests and paramiko in this pr
 - `EXIT_TIMED_OUT`
 - `Runner`
 - `Progress`
+- `LOOK_FOR_KEYS`
 
 ## Public
 
@@ -164,14 +165,27 @@ def interface_addresses(interfaces: Sequence[Mapping[str, Any]], order: Sequence
 
 The usable addresses of each interface named in `order` (IPv4 first); interfaces without one are left out.
 
+### `configured_addresses`
+
+```python
+def configured_addresses(reader: PveReader, guest: Guest) -> list[str]
+```
+
+The static addresses the CT's configuration gives it (`ip=` and `ip6=` of its `netN` lines), in order.
+
+What the CT reports about its own interfaces can differ from this (a root in the CT can add addresses), so
+these are the addresses the CT was meant to have. `dhcp` and `auto` give none.
+
 ### `find_ssh_address`
 
 ```python
-def find_ssh_address(reader: PveReader, online: Online, *, port: int, timeout: float, progress: Progress, timing: Timing=DEFAULT_TIMING, ssh_probe: Callable[[str, int], bool] | None=None) -> str | None
+def find_ssh_address(reader: PveReader, online: Online, *, port: int, timeout: float, progress: Progress, timing: Timing=DEFAULT_TIMING, ssh_probe: Callable[[str, int], bool] | None=None, configured: Sequence[str]=()) -> str | None
 ```
 
 The address of the CT on which an SSH server answers; internal addresses first. None: there is none.
 
+0. The static addresses of its configuration (`configured`, see `configured_addresses`) are probed
+   first: an address the CT was given wins over one it reports itself.
 1. RFC 1918 and ULA addresses (of the interfaces in natural order, IPv4 first) are probed, again
    and again (the CT's addresses are read anew each time) until one answers or `timeout` seconds
    are over (`0`: once).
@@ -265,10 +279,13 @@ The host name of the generated inventory: the CT's hostname, else `ct-<id>`.
 ### `build_argv`
 
 ```python
-def build_argv(*, infra: Path, target: Target, user_inventory: bool, ssh_user: str, ssh_port: int, extra: Sequence[str]) -> list[str]
+def build_argv(*, infra: Path, target: Target, user_inventory: bool, ssh_user: str, ssh_port: int, extra: Sequence[str], accept_new_host_key: bool=False) -> list[str]
 ```
 
 The pyinfra command line (run with cwd = `infra`); `extra` is appended verbatim.
+
+Over SSH to the CT, the host key must already be known (`ssh_strict_host_key_checking=yes`, as pyinfra's
+default would not require it), unless `accept_new_host_key` (a CT that was just created) accepts a new key.
 
 ### `clean_env`
 
@@ -281,7 +298,7 @@ A copy of `environ` without the PVE API credentials (and anything named like a P
 ### `choose_connection`
 
 ```python
-def choose_connection(guest: Guest, *, via: str, addresses: Sequence[str], ssh_port: int, node_login: NodeLogin | None, progress: Progress, ssh_probe: Callable[[str, int], bool] | None=None) -> Target
+def choose_connection(guest: Guest, *, via: str, addresses: Sequence[str], ssh_port: int, node_login: NodeLogin | None, progress: Progress, ssh_probe: Callable[[str, int], bool] | None=None, check_node: Callable[[str], None] | None=None) -> Target
 ```
 
 How the generated inventory reaches the CT.
@@ -289,12 +306,12 @@ How the generated inventory reaches the CT.
 `addresses` are the candidates, best first (see `candidate_addresses`). `ssh`: SSH to
 the first one. `pct`: `pct exec` through SSH to the node. `auto`: SSH to the first
 address on which an SSH server answers on `ssh_port`; if none does (or there is none),
-`pct exec` as the last resort.
+`pct exec` as the last resort. `check_node` (the SSH login's node check) runs before a `pct` login.
 
 ### `choose_target`
 
 ```python
-def choose_target(reader: PveReader, online: Online, *, address: str | None, via: str, ssh_port: int, wait_timeout: float, node_login: NodeLogin | None, progress: Progress, timing: Timing=DEFAULT_TIMING, ssh_probe: Callable[[str, int], bool] | None=None) -> Target
+def choose_target(reader: PveReader, online: Online, *, address: str | None, via: str, ssh_port: int, wait_timeout: float, node_login: NodeLogin | None, progress: Progress, timing: Timing=DEFAULT_TIMING, ssh_probe: Callable[[str, int], bool] | None=None, check_node: Callable[[str], None] | None=None) -> Target
 ```
 
 How to reach the (online) CT: the given `address` or `pct exec`, else the address of the CT on which
@@ -311,7 +328,7 @@ How pyinfra reaches the CT, for the progress output (never a secret).
 ### `configure`
 
 ```python
-def configure(*, infra: Path, reader: PveReader, vmid: int | None, hostname: str | None, address: str | None, ssh_user: str, ssh_port: int, extra: Sequence[str], wait_timeout: float, progress: Progress, runner: Runner=run_pyinfra, probe: Callable[..., Any]=subprocess.run, timing: Timing=DEFAULT_TIMING, via: str=VIA_AUTO, node_login: NodeLogin | None=None, ssh_probe: Callable[[str, int], bool] | None=None, start: Callable[[Guest], None] | None=None, internet: Callable[[Guest], str | None] | None=None, internet_host: str=INTERNET_HOST, snapshots: Snapshots | None=None) -> int
+def configure(*, infra: Path, reader: PveReader, vmid: int | None, hostname: str | None, address: str | None, ssh_user: str, ssh_port: int, extra: Sequence[str], wait_timeout: float, progress: Progress, runner: Runner=run_pyinfra, probe: Callable[..., Any]=subprocess.run, timing: Timing=DEFAULT_TIMING, via: str=VIA_AUTO, node_login: NodeLogin | None=None, ssh_probe: Callable[[str, int], bool] | None=None, start: Callable[[Guest], None] | None=None, internet: Callable[[Guest], str | None] | None=None, internet_host: str=INTERNET_HOST, snapshots: Snapshots | None=None, accept_new_host_key: bool=False, check_node: Callable[[str], None] | None=None) -> int
 ```
 
 Find the CT, wait until it is online, then run pyinfra on `infra`; pyinfra's exit status.

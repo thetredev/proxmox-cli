@@ -332,6 +332,9 @@ Apply a diff file (made by \`ct plan --output\`), unless the node changed since 
 **--wait-timeout** *SECONDS*
 :   with --configure: how long to wait for the CT to be running and online, and then for an SSH server to answer on one of its addresses (RFC 1918 / ULA first; a lone public interface only after that) (default: 10; 0: look once)
 
+**--accept-new-host-key**
+:   with --configure, and when the CT is reached over SSH: accept a host key the CT has not shown before and save it to known\_hosts (for a CT that was just created). Without it the key must already be known: a CT whose key is not in known\_hosts is refused
+
 **--hcl** *PATHS*
 :   apply only these parts of the diff file, by their HCL path, comma separated (or repeat the option): a block (network, rootfs, firewall), one item (network.net0 or network.eth0, mount\_point\[/srv\]) or one option (rootfs.size, network.net0.bridge, firewall.rule\[2\], firewall.alias.lan). An option can also be given a value for this apply, PATH=VALUE (hostname=web, network.net0.bridge='testbridge', tags=\["a","b"\]); the diff file itself is not changed, and the assigned option is applied with the selected parts. The rest of the diff file is not applied (and listed afterwards); the node still has to be as planned. Only for a CT that exists: a new CT can only be created fully. A label with a dot goes in brackets, network\[eth0.100\]; a value with a comma goes in quotes
 
@@ -375,6 +378,9 @@ Configure the inside of a CT with pyinfra: wait until the CT is running and onli
 
 **--ssh-port** *PORT*
 :   SSH port (generated inventory; default: 22)
+
+**--accept-new-host-key**
+:   with --configure, and when the CT is reached over SSH: accept a host key the CT has not shown before and save it to known\_hosts (for a CT that was just created). Without it the key must already be known: a CT whose key is not in known\_hosts is refused
 
 **--wait-timeout** *SECONDS*
 :   how long to wait for the CT to be running and online, and then for an SSH server to answer on one of its addresses (RFC 1918 / ULA first; a lone public interface only after that) (default: 10; 0: look once)

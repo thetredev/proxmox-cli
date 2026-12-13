@@ -42,6 +42,7 @@ class ApplyOptions:
     configure: Path | None = None  # the infra dir to configure the CT with afterwards
     ping: str | None = None  # the host to ping for internet access
     wait_timeout: float = DEFAULT_WAIT_TIMEOUT  # seconds for the configured CT to be online / answer SSH
+    accept_new_host_key: bool = False  # --accept-new-host-key: a new SSH host key of the CT is accepted and saved
     confirm: Confirm = lambda guest: True  # is an existing CT with the same hostname meant?
     confirm_offline: ConfirmOffline | None = None  # run boot scripts without internet?
     # --snapshots off|atomic|nested
@@ -91,6 +92,7 @@ def _apply_and_follow(
         ping=options.ping or INTERNET_HOST,
         wait_timeout=options.wait_timeout,
         snapshots=snapshots,
+        accept_new_host_key=options.accept_new_host_key,
     )
 
 
@@ -331,6 +333,7 @@ def configure_ct(
     just_booted: bool = False,
     ping: str = INTERNET_HOST,
     snapshots: Snapshots | None = None,
+    accept_new_host_key: bool = False,
 ) -> int:
     """Run the configure routine (``proxmox ct configure``) with the given settings.
 
@@ -369,4 +372,6 @@ def configure_ct(
         internet=(lambda guest: check_internet(shell.run, guest, ping)) if shell else None,
         internet_host=ping,
         snapshots=snapshots,
+        accept_new_host_key=accept_new_host_key,
+        check_node=shell.ensure_node if shell is not None else None,
     )

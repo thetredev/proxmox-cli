@@ -177,6 +177,8 @@ def apply_plan(
         raise ApplyError(
             f"the plan is for node {final.node!r}, which is not a node of this cluster ({', '.join(nodes)})"
         )
+    if shell is not None and _needs_the_guests_node(final):
+        shell.ensure_node(final.node)  # before anything changes: the SSH login must reach the guest's node
     vmid = final.vmid if final.vmid is not None else _next_vmid(api, kind.noun)
     while True:
         try:
@@ -192,6 +194,14 @@ def apply_plan(
 
     remaining, not_applied = _remaining_changes(final, vmid, reader, kind, select)
     return ApplyResult(vmid, steps, remaining, replanned, not_applied)
+
+
+def _needs_the_guests_node(plan: Plan) -> bool:
+    """Whether the plan needs SSH to the guest's node: raw options, or bootstrap of a CT it creates."""
+    creates = plan.node is not None and any(
+        step.method == "POST" and step.path == guest_path(plan.node, plan.kind) for step in plan.steps
+    )
+    return any(step.method == METHOD_SSH for step in plan.steps) or (creates and "bootstrap" in plan.config)
 
 
 class _IdTaken(Exception):

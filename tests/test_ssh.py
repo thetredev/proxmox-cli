@@ -325,12 +325,17 @@ def test_output_that_is_not_utf8_is_still_shown(fake_paramiko, pubkey):
 class FakeSession:
     """What ``connect`` returns: answers commands from a script of (stdout, stderr, status)."""
 
-    def __init__(self, *replies: tuple[str, str, int]) -> None:
+    def __init__(self, *replies: tuple[str, str, int], local: str = "nodes/pve\n") -> None:
         self.replies = list(replies)
         self.commands: list[list[str]] = []
         self.options: list[dict] = []
+        self.local = local  # what ``readlink /etc/pve/local`` answers: the node the login reaches
+        self.lookups = 0
 
     def run(self, command, **options):
+        if command == ["readlink", "/etc/pve/local"]:  # not a reply of the script, and not in ``commands``
+            self.lookups += 1
+            return self.local, "", 0
         self.commands.append(command)
         self.options.append(options)
         return self.replies.pop(0)
@@ -807,3 +812,47 @@ def test_an_endless_line_is_passed_on_in_pieces_and_does_not_grow_the_buffer(mon
 
     assert sum(len(piece) for piece in pieces) >= 450
     assert len(stream._data) <= 50
+
+
+def test_the_node_the_login_reaches_is_looked_up_once(ssh_config):
+    session = FakeSession(("arch: amd64\n", "", 0), ("arch: amd64\n", "", 0))
+    shell, _ = shell_with(session, ssh_config)
+
+    shell.read_ct_config("pve", 100)
+    shell.read_ct_config("pve", 100)
+
+    assert session.lookups == 1
+    assert shell.local_node() == "pve"
+
+
+def test_a_guest_on_another_node_is_refused_before_anything_is_read_or_written(ssh_config):
+    session = FakeSession(local="nodes/other\n")
+    shell, _ = shell_with(session, ssh_config)
+
+    with pytest.raises(ShellError, match=r"the guest is on node pve, but the SSH login .* reaches node other"):
+        shell.read_ct_config("pve", 100)
+    with pytest.raises(ShellError, match="this step needs a host of node pve"):
+        shell.write_ct_config("pve", 100, "old\n", "new\n")
+    assert session.commands == []
+
+
+def test_a_login_whose_node_cannot_be_named_is_an_error(ssh_config):
+    class NoLink(FakeSession):
+        def run(self, command, **options):
+            if command == ["readlink", "/etc/pve/local"]:
+                return "", "readlink: not a symlink\n", 1
+            return super().run(command, **options)
+
+    shell, _ = shell_with(NoLink(), ssh_config)
+
+    with pytest.raises(
+        ShellError, match=r"cannot tell which node root@pve.example.invalid is: readlink: not a symlink"
+    ):
+        shell.ensure_node("pve")
+
+
+def test_a_login_with_no_node_name_is_an_error(ssh_config):
+    shell, _ = shell_with(FakeSession(local="\n"), ssh_config)
+
+    with pytest.raises(ShellError, match="cannot tell which node"):
+        shell.local_node()

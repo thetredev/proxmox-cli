@@ -643,12 +643,13 @@ proxmox ct configure <config file> --infra <infra dir> --boot --ping <fqdn>
 proxmox ct configure <config file> -i <infra dir> -bp <fqdn>
 
 # Other options: --via auto|ssh|pct, --address <host>, --ssh-user <user>, --ssh-port <port>,
-# --wait-timeout <seconds>.
+# --wait-timeout <seconds>, --accept-new-host-key (see "Configuring the inside of a CT with pyinfra").
 
 # Apply a plan and then configure the CT: it is booted afterwards (like `--boot`), then configured
 # as `ct configure` does with its default options. The CT is the one that was applied, also a new
 # one. The infra dir is checked before anything is applied; nothing is configured if the apply
-# did not succeed. The exit status is pyinfra's.
+# did not succeed. The exit status is pyinfra's. For a CT this apply created, add --accept-new-host-key
+# (its SSH host key is new; see "Configuring the inside of a CT with pyinfra").
 proxmox ct apply <diff file> --configure <infra dir>
 proxmox ct apply <diff file> -i <infra dir> --ping <fqdn>
 proxmox ct apply <diff file> -i <infra dir> -b -p <fqdn>
@@ -732,10 +733,20 @@ proxmox ct exec alma --via pct -- id    # pct exec on the node, through SSH to t
 ```
 
 The CT is reached as `ct configure` does (`--via auto|ssh|pct`, default `auto`): `ssh` goes to an address
-of the CT (an internal address first; `--address`, `--ssh-user`, `--ssh-port` and `--wait-timeout`
-as for `ct configure`), `pct` uses `pct exec` (`pct enter` for a shell) on the node through SSH to the
-node (`PROXMOX_SSH_PUBKEY`; the agent key only, and the node must be in `known_hosts`), and `auto` takes
-`ssh` if an SSH server answers in the CT, else `pct`. It never starts the CT.
+of the CT (`--address`, `--ssh-user`, `--ssh-port` and `--wait-timeout` as for `ct configure`), `pct` uses
+`pct exec` (`pct enter` for a shell) on the node through SSH to the node (`PROXMOX_SSH_PUBKEY`; the agent key
+only, and the node must be in `known_hosts`; a login that reaches another node than the CT's is refused
+before anything runs), and `auto` takes `ssh` if an SSH server answers in the CT, else `pct`. It never starts
+the CT. Without `--address`, the static addresses of the CT's own configuration (`ip=` of its `netN` lines)
+are tried first, then the internal addresses the CT reports about itself, since a root in the CT can add
+addresses. pyinfra is told not to offer the private key files in `~/.ssh` (`ssh_look_for_keys`): only the SSH
+agent supplies keys, for the CT and for the node.
+
+Over `ssh`, the CT's host key must already be in `~/.ssh/known_hosts` (`ssh_strict_host_key_checking=yes`):
+an unknown key is refused, and an address is only a place to connect to, not a trusted name. For a
+CT that was just created and has never been logged in to, `--accept-new-host-key` (with `ct configure` or
+`ct apply --configure`) accepts a key the CT has not shown before and saves it. Without it, a fresh CT
+needs its key put into `known_hosts` first (for example with `ssh-keyscan`, after checking the key).
 
 ## Snapshots
 
@@ -1121,7 +1132,9 @@ is an error; `--via auto` falls back to `pct exec` through the node.
 the SSH agent / default keys), plus `PROXMOX_SSH_USER` (default `root`) and `PROXMOX_SSH_PORT`
 (default `22`). The host is `PROXMOX_HOST`. Like `proxmox ct plan`, the node's host key must already be
 in `~/.ssh/known_hosts` (`ssh_strict_host_key_checking=yes`). In a cluster the CT must be on the
-node that `PROXMOX_HOST` points to; otherwise the connection fails with an error from `pct status`.
+node that `PROXMOX_HOST` points to: the login's node is read from `/etc/pve/local`, and a plan that needs
+SSH (raw LXC options, or the bootstrap of a CT it creates) is refused before anything is changed when the
+guest is on another node. Use the `PROXMOX_HOST` of that node.
 
 ### Data passed to the deploy
 

@@ -12,7 +12,7 @@ from fake_pve import ALMA_CONF, FakeApi, FakeShell, alma_responses, alma_shell, 
 from hcl_helpers import parse
 from plan_samples import alma_config, build, drifted_responses, new_ct_responses
 from proxmox import apply as apply_module
-from proxmox.apply import ApplyError, ApplyInterrupted, StateChangedError, apply_plan
+from proxmox.apply import ApplyError, ApplyInterrupted, StateChangedError, _needs_the_guests_node, apply_plan
 from proxmox.interrupts import Terminated
 from proxmox.plan import PlanError
 from proxmox.plan_model import Check, Step, state_digest
@@ -1855,3 +1855,40 @@ def test_an_assignment_cannot_create_a_ct_in_parts():
         run(plan, api, select=pick("hostname=web"))
 
     assert api.requests == []
+
+
+# --- the SSH login must reach the guest's node (before anything is changed) ----------------------------
+
+
+class OtherNodeShell(FakeShell):
+    """A login that reaches another node than the guest's: every node check says so (the files are alma's)."""
+
+    def __init__(self):
+        super().__init__(alma_shell().files)
+
+    def ensure_node(self, node):
+        raise ShellError(f"the guest is on node {node}, but the SSH login reaches node other")
+
+
+def test_a_plan_with_raw_options_is_refused_before_any_change_when_the_login_reaches_another_node():
+    plan = build(new_ct_responses())[0]
+    _responses, api = creation_node()
+
+    with pytest.raises(ShellError, match="the guest is on node pve, but the SSH login reaches node other"):
+        run(plan, api, shell=OtherNodeShell())
+
+    assert api.writes == []  # not even the CT is created
+
+
+def test_a_plan_that_needs_no_ssh_applies_without_checking_the_node():
+    plan = drifted_plan()  # a memory change is an API call only
+    api = FakeApi(drifted_responses())
+
+    run(plan, api, shell=OtherNodeShell())
+
+    assert [path for _, path, _ in api.writes if path.endswith("/config")]  # the change was made
+
+
+def test_only_raw_options_and_the_bootstrap_of_a_new_ct_need_the_guests_node():
+    assert _needs_the_guests_node(build(new_ct_responses())[0])  # raw options (SSH steps)
+    assert not _needs_the_guests_node(drifted_plan())

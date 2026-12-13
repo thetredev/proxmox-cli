@@ -33,6 +33,7 @@ What the command line asks of an apply (see `proxmox ct --help`).
 - `configure: Path | None`
 - `ping: str | None`
 - `wait_timeout: float`
+- `accept_new_host_key: bool`
 - `confirm: Confirm`
 - `confirm_offline: ConfirmOffline | None`
 - `snapshot: SnapshotOptions`
@@ -98,7 +99,7 @@ so the second plan is made against the node as it is now. This happens once.
 ### `configure_ct`
 
 ```python
-def configure_ct(node: Connection, reporter: Reporter, *, infra: Path, vmid: int | None=None, hostname: str | None=None, address: str | None=None, ssh_user: str='root', ssh_port: int=22, extra: Sequence[str]=(), wait_timeout: float=DEFAULT_WAIT_TIMEOUT, via: str=VIA_AUTO, start_stopped: Callable[[Guest], None]=lambda guest: None, just_booted: bool=False, ping: str=INTERNET_HOST, snapshots: Snapshots | None=None) -> int
+def configure_ct(node: Connection, reporter: Reporter, *, infra: Path, vmid: int | None=None, hostname: str | None=None, address: str | None=None, ssh_user: str='root', ssh_port: int=22, extra: Sequence[str]=(), wait_timeout: float=DEFAULT_WAIT_TIMEOUT, via: str=VIA_AUTO, start_stopped: Callable[[Guest], None]=lambda guest: None, just_booted: bool=False, ping: str=INTERNET_HOST, snapshots: Snapshots | None=None, accept_new_host_key: bool=False) -> int
 ```
 
 Run the configure routine (`proxmox ct configure`) with the given settings.

@@ -309,6 +309,35 @@ def interface_addresses(interfaces: Sequence[Mapping[str, Any]], order: Sequence
     return {name: addresses for name, addresses in found.items() if addresses}
 
 
+def configured_addresses(reader: PveReader, guest: Guest) -> list[str]:
+    """The static addresses the CT's configuration gives it (``ip=`` and ``ip6=`` of its ``netN`` lines), in order.
+
+    What the CT reports about its own interfaces can differ from this (a root in the CT can add addresses), so
+    these are the addresses the CT was meant to have. ``dhcp`` and ``auto`` give none.
+    """
+    config = _read_network(reader, guest, guest.path("config"))
+    if not isinstance(config, Mapping):
+        return []
+    found: list[str] = []
+    for key in sorted((key for key in config if re.fullmatch(r"net\d+", str(key))), key=_natural_key):
+        value = config[key]
+        for part in str(value).split(",") if isinstance(value, str) else []:
+            name, _, text = part.partition("=")
+            if name not in ("ip", "ip6") or text in ("", "dhcp", "auto", "manual"):
+                continue
+            try:
+                address = ipaddress.ip_interface(text).ip
+            except ValueError:
+                continue
+            text_address = str(address)
+            if (
+                not (address.is_link_local or address.is_loopback or address.is_unspecified)
+                and text_address not in found
+            ):
+                found.append(text_address)
+    return found
+
+
 def find_ssh_address(
     reader: PveReader,
     online: Online,
@@ -318,9 +347,12 @@ def find_ssh_address(
     progress: Progress,
     timing: Timing = DEFAULT_TIMING,
     ssh_probe: Callable[[str, int], bool] | None = None,
+    configured: Sequence[str] = (),
 ) -> str | None:
     """The address of the CT on which an SSH server answers; internal addresses first. None: there is none.
 
+    0. The static addresses of its configuration (``configured``, see ``configured_addresses``) are probed
+       first: an address the CT was given wins over one it reports itself.
     1. RFC 1918 and ULA addresses (of the interfaces in natural order, IPv4 first) are probed, again
        and again (the CT's addresses are read anew each time) until one answers or ``timeout`` seconds
        are over (``0``: once).
@@ -331,7 +363,11 @@ def find_ssh_address(
     probe = ssh_probe or ssh_responds
 
     def attempt(current: Online, *, public: bool) -> str | None:
-        """Probe the internal (or the public) addresses once, interface by interface."""
+        """Probe the internal (or the public) addresses once: the configured ones, then interface by interface."""
+        if not public:
+            for address in configured:
+                if probe(address, port):
+                    return address
         for addresses in interface_addresses(current.interfaces, current.waited_for).values():
             for address in addresses:
                 if is_internal(address) != public and probe(address, port):
@@ -591,6 +627,11 @@ def inventory_name(guest: Guest) -> str:
 # --- the pyinfra command ----------------------------------------------------------------
 
 
+# pyinfra's own JSON false (`--data` values are parsed as JSON): no private key files of the user are offered to
+# the CT or the node; the SSH agent still is (`ssh_allow_agent`, pyinfra's default)
+LOOK_FOR_KEYS = ("ssh_look_for_keys", "false")
+
+
 def build_argv(
     *,
     infra: Path,
@@ -599,8 +640,13 @@ def build_argv(
     ssh_user: str,
     ssh_port: int,
     extra: Sequence[str],
+    accept_new_host_key: bool = False,
 ) -> list[str]:
-    """The pyinfra command line (run with cwd = ``infra``); ``extra`` is appended verbatim."""
+    """The pyinfra command line (run with cwd = ``infra``); ``extra`` is appended verbatim.
+
+    Over SSH to the CT, the host key must already be known (``ssh_strict_host_key_checking=yes``, as pyinfra's
+    default would not require it), unless ``accept_new_host_key`` (a CT that was just created) accepts a new key.
+    """
     guest = target.guest
     data = [
         ("pve_vmid", str(guest.vmid)),
@@ -620,6 +666,7 @@ def build_argv(
             ("ssh_port", str(target.node_login.port)),
             # like `proxmox ct`: the node's host key must be known already
             ("ssh_strict_host_key_checking", "yes"),
+            LOOK_FOR_KEYS,
         ]
     else:
         if target.address is None:
@@ -629,6 +676,8 @@ def build_argv(
             ("ssh_hostname", target.address),
             ("ssh_user", ssh_user),
             ("ssh_port", str(ssh_port)),
+            ("ssh_strict_host_key_checking", "accept-new" if accept_new_host_key else "yes"),
+            LOOK_FOR_KEYS,
         ]
     argv = [sys.executable, "-m", "pyinfra", inventory, DEPLOY_FILE]
     for key, value in data:
@@ -655,13 +704,14 @@ def choose_connection(
     node_login: NodeLogin | None,
     progress: Progress,
     ssh_probe: Callable[[str, int], bool] | None = None,
+    check_node: Callable[[str], None] | None = None,
 ) -> Target:
     """How the generated inventory reaches the CT.
 
     ``addresses`` are the candidates, best first (see ``candidate_addresses``). ``ssh``: SSH to
     the first one. ``pct``: ``pct exec`` through SSH to the node. ``auto``: SSH to the first
     address on which an SSH server answers on ``ssh_port``; if none does (or there is none),
-    ``pct exec`` as the last resort.
+    ``pct exec`` as the last resort. ``check_node`` (the SSH login's node check) runs before a ``pct`` login.
     """
     if via not in VIA_CHOICES:
         raise ValueError(f"unknown connection {via!r}")
@@ -692,6 +742,8 @@ def choose_connection(
             "pct exec needs an SSH login (as root) to the PVE node: set PROXMOX_SSH_PUBKEY (and "
             "PROXMOX_SSH_USER / PROXMOX_SSH_PORT if they are not root / 22)"
         )
+    if check_node is not None:
+        check_node(guest.node)  # the login reaches the node the CT is on, or pct cannot do anything
     return Target(guest, None, VIA_PCT, node_login)
 
 
@@ -707,6 +759,7 @@ def choose_target(
     progress: Progress,
     timing: Timing = DEFAULT_TIMING,
     ssh_probe: Callable[[str, int], bool] | None = None,
+    check_node: Callable[[str], None] | None = None,
 ) -> Target:
     """How to reach the (online) CT: the given ``address`` or ``pct exec``, else the address of the CT on which
     an SSH server answers (``find_ssh_address``); ``pct exec`` if none does, unless ``via`` is ``ssh``."""
@@ -720,9 +773,17 @@ def choose_target(
             node_login=node_login,
             progress=progress,
             ssh_probe=ssh_probe,
+            check_node=check_node,
         )
     found = find_ssh_address(
-        reader, online, port=ssh_port, timeout=wait_timeout, progress=progress, timing=timing, ssh_probe=ssh_probe
+        reader,
+        online,
+        port=ssh_port,
+        timeout=wait_timeout,
+        progress=progress,
+        timing=timing,
+        ssh_probe=ssh_probe,
+        configured=configured_addresses(reader, guest),
     )
     if found is not None:
         return Target(guest, found)
@@ -730,7 +791,13 @@ def choose_target(
         raise PlanError(_no_ssh_address(guest, online, wait_timeout, ssh_port))
     progress(f"No SSH server answers in {_label(guest)}; falling back to pct exec")
     return choose_connection(
-        guest, via=VIA_PCT, addresses=[], ssh_port=ssh_port, node_login=node_login, progress=progress
+        guest,
+        via=VIA_PCT,
+        addresses=[],
+        ssh_port=ssh_port,
+        node_login=node_login,
+        progress=progress,
+        check_node=check_node,
     )
 
 
@@ -781,6 +848,8 @@ def configure(
     internet: Callable[[Guest], str | None] | None = None,
     internet_host: str = INTERNET_HOST,
     snapshots: Snapshots | None = None,
+    accept_new_host_key: bool = False,
+    check_node: Callable[[str], None] | None = None,
 ) -> int:
     """Find the CT, wait until it is online, then run pyinfra on ``infra``; pyinfra's exit status.
 
@@ -823,6 +892,7 @@ def configure(
             progress=progress,
             timing=timing,
             ssh_probe=ssh_probe,
+            check_node=check_node,
         )
 
     progress(f"Configuring {_label(guest)} on node {guest.node} via {describe_connection(target)}")
@@ -833,6 +903,7 @@ def configure(
         ssh_user=ssh_user,
         ssh_port=ssh_port,
         extra=extra,
+        accept_new_host_key=accept_new_host_key,
     )
     if snapshots is not None:
         snapshots.bind(guest.node, guest.vmid)

@@ -323,7 +323,7 @@ def run_exec(args: argparse.Namespace, reporter: Reporter) -> int:
     if args.via == VIA_PCT and args.address is not None:
         raise ConfigError("--address has no meaning with --via pct")
     settings = Settings.from_env()
-    node = connect(settings, with_shell=False)
+    node = connect(settings, with_shell=True)  # the shell only checks that the login reaches the CT's node
     reader = PveReader(node.client)
     reference = args.ct
     guest = find_ct(
@@ -348,6 +348,7 @@ def run_exec(args: argparse.Namespace, reporter: Reporter) -> int:
         node_login=login,
         progress=reporter,
         tty=sys.stdin.isatty() and sys.stdout.isatty(),
+        check_node=node.shell.ensure_node if node.shell is not None else None,
     )
 
 
@@ -529,6 +530,7 @@ def apply_options(args: argparse.Namespace) -> ApplyOptions:
         bootstrap_internet=args.bootstrap_internet,
         configure=check_infra_dir(args.configure) if args.configure is not None else None,
         wait_timeout=args.wait_timeout,
+        accept_new_host_key=args.accept_new_host_key,
         ping=args.ping if args.ping_given else None,  # None: the bootstrap block's host, else the default
         confirm=confirmer(_assume_yes(args)),
         confirm_offline=offline_confirmer(_assume_yes(args)),
@@ -715,6 +717,7 @@ def _configure(
         start_stopped=(lambda guest: None) if args.boot else (lambda guest: confirm_start(guest, _assume_yes(args))),
         ping=args.ping,
         snapshots=snapshots,
+        accept_new_host_key=args.accept_new_host_key,
     )
 
 

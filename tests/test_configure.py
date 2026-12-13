@@ -22,6 +22,7 @@ from proxmox.configure import (
     PING_TIMEOUT,
     STRIPPED_ENV,
     VIA_PCT,
+    VIA_SSH,
     WAIT_INTERVAL,
     NodeLogin,
     Online,
@@ -34,6 +35,7 @@ from proxmox.configure import (
     choose_connection,
     clean_env,
     configure,
+    configured_addresses,
     describe_connection,
     find_ct,
     find_ssh_address,
@@ -682,6 +684,10 @@ def test_argv_with_the_generated_inventory(infra):
         "ssh_user=admin",
         DATA_FLAG,
         "ssh_port=2222",
+        DATA_FLAG,
+        "ssh_strict_host_key_checking=yes",  # the host key of the CT must be known already
+        DATA_FLAG,
+        "ssh_look_for_keys=false",  # only the agent offers keys
         "--dry",
         "-vv",
     ]
@@ -698,7 +704,38 @@ def test_extras_are_appended_last_unchanged(infra, extra):
         extra=extra,
     )
     assert argv[len(argv) - len(extra) :] == list(extra)
-    assert argv[len(argv) - len(extra) - 1] == "ssh_port=22"
+    assert argv[len(argv) - len(extra) - 1] == "ssh_look_for_keys=false"
+
+
+def test_a_new_host_key_of_the_ct_is_accepted_only_when_asked_for(infra):
+    def strict(**options):
+        argv = build_argv(
+            infra=infra,
+            target=Target(ALMA, "192.168.0.10"),
+            user_inventory=False,
+            ssh_user="root",
+            ssh_port=22,
+            extra=[],
+            **options,
+        )
+        return next(item for item in argv if item.startswith("ssh_strict_host_key_checking="))
+
+    assert strict() == "ssh_strict_host_key_checking=yes"
+    assert strict(accept_new_host_key=True) == "ssh_strict_host_key_checking=accept-new"
+
+
+def test_a_pct_login_is_strict_whatever_the_host_key_option_says(infra):
+    guest = Guest(vmid=100, name="alma", node="pve", kind="lxc", status="running")
+    argv = build_argv(
+        infra=infra,
+        target=Target(guest, None, via=VIA_PCT, node_login=NodeLogin("pve.example")),
+        user_inventory=False,
+        ssh_user="root",
+        ssh_port=22,
+        extra=[],
+        accept_new_host_key=True,
+    )
+    assert "ssh_strict_host_key_checking=yes" in argv
 
 
 def test_argv_uses_ct_id_for_unusable_hostnames(infra):
@@ -1237,6 +1274,8 @@ def test_argv_with_pct_exec(infra):
         "ssh_port=2200",
         DATA_FLAG,
         "ssh_strict_host_key_checking=yes",
+        DATA_FLAG,
+        "ssh_look_for_keys=false",
         "--dry",
     ]
 
@@ -1668,3 +1707,136 @@ def test_no_ssh_address_message_names_the_options():
     assert "no SSH server answers on port 22 of CT 100 after 10 seconds" in text
     empty, _, _ = wait(FakeApi({"cluster/resources": resources(), INTERFACES: [LO]}))
     assert "has no network interface" in _no_ssh_address(ALMA, empty, 10, 22)
+
+
+# --- the address the configuration gives the CT, and the node check before a pct login ----------------
+
+
+def test_configured_addresses_are_the_static_ones_of_the_net_lines_in_order():
+    api = FakeApi(
+        {
+            CONFIG: {
+                "net1": "name=eth1,bridge=vmbr0,ip=10.1.0.5/24,ip6=auto",
+                "net0": "name=eth0,bridge=vmbr0,ip=10.0.0.7/24,gw=10.0.0.1",
+                "net2": "name=eth2,ip=dhcp",
+                "hostname": "alma",
+            }
+        }
+    )
+    assert configured_addresses(PveReader(api), ALMA) == ["10.0.0.7", "10.1.0.5"]
+
+
+def test_configured_addresses_skip_what_is_no_static_address_and_repeats():
+    api = FakeApi(
+        {
+            CONFIG: {
+                "net0": "ip=bogus,ip6=fe80::1,ip=10.0.0.7/24",
+                "net1": 5,
+                "netx": "ip=10.9.9.9/24",
+                "net2": "ip=169.254.1.1/16",
+                "net3": "ip=10.0.0.7/24",
+            }
+        }
+    )
+    assert configured_addresses(PveReader(api), ALMA) == ["10.0.0.7"]
+
+
+def test_a_config_that_cannot_be_read_gives_no_configured_address():
+    api = FakeApi({CONFIG: ResourceException(500, "Internal Server Error", "boom")})
+    assert configured_addresses(PveReader(api), ALMA) == []
+
+
+def test_a_configured_address_is_probed_first_and_a_reported_one_is_the_fallback():
+    probed: list[str] = []
+    api = FakeApi({"cluster/resources": resources(), INTERFACES: [LO, ETH0, ETH1]})
+    online, _, _ = wait(api)
+    clock = Clock()
+
+    def probe(address, port):
+        probed.append(address)
+        return address == "192.168.0.10"  # the reported one answers; the configured one does not
+
+    found = find_ssh_address(
+        PveReader(api),
+        online,
+        port=22,
+        timeout=0,
+        progress=lambda text: None,
+        timing=Timing(sleep=clock.sleep, monotonic=clock.monotonic),
+        ssh_probe=probe,
+        configured=["192.168.0.99"],
+    )
+
+    assert found == "192.168.0.10"
+    assert probed[0] == "192.168.0.99"
+
+
+def test_an_answering_configured_address_wins_over_the_reported_ones():
+    probed: list[str] = []
+    api = FakeApi({"cluster/resources": resources(), INTERFACES: [LO, ETH0, ETH1]})
+    online, _, _ = wait(api)
+    clock = Clock()
+
+    found = find_ssh_address(
+        PveReader(api),
+        online,
+        port=22,
+        timeout=0,
+        progress=lambda text: None,
+        timing=Timing(sleep=clock.sleep, monotonic=clock.monotonic),
+        ssh_probe=lambda address, port: probed.append(address) or True,
+        configured=["192.168.0.99"],
+    )
+
+    assert found == "192.168.0.99"
+    assert probed == ["192.168.0.99"]  # the reported addresses are not even tried
+
+
+def test_a_pct_login_checks_the_node_before_it_is_used():
+    checked: list[str] = []
+
+    target = choose_connection(
+        ALMA,
+        via=VIA_PCT,
+        addresses=[],
+        ssh_port=22,
+        node_login=NodeLogin("pve.example.invalid"),
+        progress=lambda text: None,
+        check_node=checked.append,
+    )
+
+    assert target.via == VIA_PCT
+    assert checked == ["pve"]
+
+
+def test_a_failed_node_check_stops_a_pct_login():
+    def refuse(node):
+        raise ShellError(f"the guest is on node {node}, but the SSH login reaches node other")
+
+    with pytest.raises(ShellError, match="the guest is on node pve"):
+        choose_connection(
+            ALMA,
+            via=VIA_PCT,
+            addresses=[],
+            ssh_port=22,
+            node_login=NodeLogin("pve.example.invalid"),
+            progress=lambda text: None,
+            check_node=refuse,
+        )
+
+
+def test_an_ssh_login_does_not_check_the_node():
+    checked: list[str] = []
+
+    target = choose_connection(
+        ALMA,
+        via=VIA_SSH,
+        addresses=["192.168.0.10"],
+        ssh_port=22,
+        node_login=None,
+        progress=lambda text: None,
+        check_node=checked.append,
+    )
+
+    assert target.address == "192.168.0.10"
+    assert checked == []

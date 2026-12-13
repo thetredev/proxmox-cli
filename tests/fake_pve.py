@@ -345,6 +345,9 @@ class FakeShell:
             return Check("lxc", "failed", str(self.error))
         return Check("lxc", CHECK_OK, "raw LXC options are written over SSH as root@pve")
 
+    def ensure_node(self, node: str) -> None:
+        """A fake node is the node: nothing to check."""
+
     def read_ct_config(self, node: str, vmid: int) -> str:
         if self.error:
             raise self.error

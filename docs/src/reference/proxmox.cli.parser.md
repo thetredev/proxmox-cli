@@ -321,6 +321,12 @@ def _add_plan(commands: argparse._SubParsersAction, kind: str=KIND_CT) -> None
 def _add_diff(commands: argparse._SubParsersAction, kind: str=KIND_CT) -> None
 ```
 
+### `_add_accept_new_host_key`
+
+```python
+def _add_accept_new_host_key(parser: argparse.ArgumentParser) -> None
+```
+
 ### `_add_ct_apply_options`
 
 ```python

@@ -27,6 +27,11 @@ def parse(*arguments: str):
 # --- the parser -------------------------------------------------------------------------
 
 
+def test_the_host_key_of_the_ct_is_checked_unless_accepting_a_new_one_is_asked_for():
+    assert parse("ct100.hcl", "--infra", "dir").accept_new_host_key is False
+    assert parse("ct100.hcl", "--infra", "dir", "--accept-new-host-key").accept_new_host_key is True
+
+
 def test_defaults():
     args = parse("a.hcl", "-i", "dir")
     assert args.config_file == Path("a.hcl") and args.infra == Path("dir")
@@ -191,6 +196,9 @@ class PingShell:
     def __init__(self, status: int = 0) -> None:
         self.status = status
         self.commands: list[list[str]] = []
+
+    def ensure_node(self, node: str) -> None:
+        """The fake node is the node the guest is on."""
 
     def run(self, command):
         self.commands.append(command)

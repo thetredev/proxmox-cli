@@ -41,7 +41,7 @@ The local `ssh` command line that runs `command` in the CT of `target` (empty: a
 ### `run_in_ct`
 
 ```python
-def run_in_ct(reader: PveReader, guest: Guest, command: Sequence[str], *, via: str, address: str | None, ssh_user: str, ssh_port: int, wait_timeout: float, node_login: NodeLogin | None, progress: Progress, tty: bool, runner: Runner=run_local, timing: Timing=DEFAULT_TIMING, ssh_probe: Callable[[str, int], bool] | None=None) -> int
+def run_in_ct(reader: PveReader, guest: Guest, command: Sequence[str], *, via: str, address: str | None, ssh_user: str, ssh_port: int, wait_timeout: float, node_login: NodeLogin | None, progress: Progress, tty: bool, runner: Runner=run_local, timing: Timing=DEFAULT_TIMING, ssh_probe: Callable[[str, int], bool] | None=None, check_node: Callable[[str], None] | None=None) -> int
 ```
 
 Run `command` (no command: a shell) in the running CT; the command's exit status.

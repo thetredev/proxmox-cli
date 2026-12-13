@@ -78,6 +78,7 @@ def run_in_ct(
     runner: Runner = run_local,
     timing: Timing = DEFAULT_TIMING,
     ssh_probe: Callable[[str, int], bool] | None = None,
+    check_node: Callable[[str], None] | None = None,
 ) -> int:
     """Run ``command`` (no command: a shell) in the running CT; the command's exit status.
 
@@ -105,6 +106,7 @@ def run_in_ct(
         progress=progress,
         timing=timing,
         ssh_probe=ssh_probe,
+        check_node=check_node,
     )
     method = f"SSH on {target.address}" if target.via != VIA_PCT else "PCT"
     progress(f"CT {guest.vmid} - {guest.name}: using method {method}")

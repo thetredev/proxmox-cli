@@ -193,6 +193,7 @@ def bootstrap_ct(
         raise ConfigError(
             "bootstrap runs commands on the PVE node: set PROXMOX_SSH_PUBKEY (the SSH login to the node, as root)"
         )
+    shell.ensure_node(guest.node)  # before the CT is changed: the scripts run on the node this login reaches
     variables = check_variables(block.get("variables", {}))  # Python fills them in; the shell only sees the result
     chroot = [render_script(script, variables, f"chroot #{n}") for n, script in enumerate(block.get("chroot", []), 1)]
     boot = [render_script(script, variables, f"boot #{n}") for n, script in enumerate(block.get("boot", []), 1)]

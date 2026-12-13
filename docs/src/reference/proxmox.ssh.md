@@ -91,6 +91,14 @@ def check(self) -> Check
 
 Check that the login works.
 
+#### `ensure_node`
+
+```python
+def ensure_node(self, node: str) -> None
+```
+
+Raise `ShellError` unless the login reaches `node` (a guest on another node cannot be reached).
+
 #### `read_ct_config`
 
 ```python
@@ -140,6 +148,25 @@ def check(self) -> Check
 ```
 
 Whether the node can be reached and the user may change CT configs (root).
+
+#### `local_node`
+
+```python
+def local_node(self) -> str
+```
+
+The name of the node the SSH login reaches: `/etc/pve/local` links to its own directory.
+
+A host of a cluster reaches only its own node's guests through `pct` and its own lock files, so the
+login's node and a guest's node have to be the same for SSH work on the guest.
+
+#### `ensure_node`
+
+```python
+def ensure_node(self, node: str) -> None
+```
+
+Raise `ShellError` unless the SSH login reaches `node`, the node the guest is on.
 
 #### `read_ct_config`
 

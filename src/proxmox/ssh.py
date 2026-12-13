@@ -20,6 +20,7 @@ import logging
 import shlex
 import time
 from collections.abc import Callable
+from pathlib import PurePosixPath
 from typing import Protocol
 
 lazy import paramiko
@@ -112,6 +113,10 @@ class Shell(Protocol):
         """Check that the login works."""
         ...
 
+    def ensure_node(self, node: str) -> None:
+        """Raise ``ShellError`` unless the login reaches ``node`` (a guest on another node cannot be reached)."""
+        ...
+
     def read_ct_config(self, node: str, vmid: int) -> str:
         """Read the config file of the CT."""
         ...
@@ -129,6 +134,7 @@ class NodeShell:
         self._config = config
         self._connect = connect  # None: ssh_session.connect_with_public_key, imported when needed
         self._session: Session | None = None
+        self._local_node: str | None = None  # looked up once: the node the login reaches
 
     def run(
         self,
@@ -173,8 +179,33 @@ class NodeShell:
             return Check(subject, CHECK_FAILED, f"{where} must be root to edit CT configs over SSH")
         return Check(subject, CHECK_OK, f"raw LXC options are written over SSH as {where}")
 
+    def local_node(self) -> str:
+        """The name of the node the SSH login reaches: ``/etc/pve/local`` links to its own directory.
+
+        A host of a cluster reaches only its own node's guests through ``pct`` and its own lock files, so the
+        login's node and a guest's node have to be the same for SSH work on the guest.
+        """
+        if self._local_node is None:
+            stdout, stderr, status = self.run(["readlink", "/etc/pve/local"])
+            name = PurePosixPath(stdout.strip()).name
+            if status != 0 or not name:
+                where = f"{self._config.user}@{self._config.host}"
+                raise ShellError(f"cannot tell which node {where} is: {stderr.strip() or f'exit status {status}'}")
+            self._local_node = name
+        return self._local_node
+
+    def ensure_node(self, node: str) -> None:
+        """Raise ``ShellError`` unless the SSH login reaches ``node``, the node the guest is on."""
+        local = self.local_node()
+        if local != node:
+            raise ShellError(
+                f"the guest is on node {node}, but the SSH login (PROXMOX_HOST={self._config.host}) reaches node "
+                f"{local}: this step needs a host of node {node}"
+            )
+
     def read_ct_config(self, node: str, vmid: int) -> str:
         """The text of the CT's config file, read over SSH."""
+        self.ensure_node(node)
         path = conf_path(node, vmid)
         stdout, stderr, status = self.run(["cat", path])
         if status != 0:
@@ -183,6 +214,7 @@ class NodeShell:
 
     def write_ct_config(self, node: str, vmid: int, previous: str, text: str) -> None:
         """Replace the config file, but only if it still has the content ``previous``."""
+        self.ensure_node(node)
         path = conf_path(node, vmid)
         digest = hashlib.sha256(previous.encode("utf-8")).hexdigest()
         lock = f"/run/lock/lxc/pve-config-{vmid}.lock"

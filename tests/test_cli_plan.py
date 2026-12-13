@@ -1245,8 +1245,23 @@ def test_configure_boots_the_ct_and_then_configures_it(pve, infra_dir, tmp_path,
     assert out.index("CT 100 - alma is running.") < out.index(f"Configuring CT 100 with {infra_dir.resolve()}")
     assert isinstance(configured[0].pop("snapshots"), Snapshots)
     assert configured == [
-        {"infra": infra_dir.resolve(), "vmid": 100, "just_booted": True, "ping": "google.com", "wait_timeout": 10}
+        {
+            "infra": infra_dir.resolve(),
+            "vmid": 100,
+            "just_booted": True,
+            "ping": "google.com",
+            "wait_timeout": 10,
+            "accept_new_host_key": False,
+        }
     ]
+
+
+def test_accept_new_host_key_reaches_the_configuration_of_the_ct(pve, infra_dir, tmp_path, configured):
+    pve(stopped(alma_responses()))
+
+    assert plan_and_apply(config_with_boot(tmp_path), "--configure", str(infra_dir), "--accept-new-host-key") == 0
+
+    assert configured[0]["accept_new_host_key"] is True
 
 
 def test_the_configure_shorthands(pve, infra_dir, tmp_path, configured):

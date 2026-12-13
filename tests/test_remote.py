@@ -11,6 +11,7 @@ from proxmox.config import ConfigError
 from proxmox.configure import VIA_AUTO, VIA_PCT, VIA_SSH, NodeLogin, Online, Target
 from proxmox.ct_state import Guest
 from proxmox.plan import PlanError
+from proxmox.ssh import ShellError
 
 ALMA = Guest(vmid=100, name="alma", node="pve", kind="lxc", status="running")
 KEY = Path("/keys/id.pub")
@@ -181,3 +182,19 @@ def test_the_method_is_reported_before_the_command_runs(monkeypatch):
         node_login=LOGIN, progress=messages.append, tty=False, runner=lambda args: 0,
     )  # fmt: skip
     assert messages == ["CT 100 - alma: using method SSH on 10.0.0.5"]
+
+
+def test_a_pct_exec_is_refused_before_anything_runs_when_the_login_reaches_another_node():
+    ran: list[list[str]] = []
+    reader: Any = SimpleNamespace(status=lambda guest: "running")
+
+    def refuse(node):
+        raise ShellError(f"the guest is on node {node}, but the SSH login reaches node other")
+
+    with pytest.raises(ShellError, match="the guest is on node pve"):
+        remote.run_in_ct(
+            reader, ALMA, ["id"], via=VIA_PCT, address=None, ssh_user="root", ssh_port=22, wait_timeout=3,
+            node_login=LOGIN, progress=lambda text: None, tty=False, runner=lambda args: ran.append(args) or 0,
+            check_node=refuse,
+        )  # fmt: skip
+    assert ran == []

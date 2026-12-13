@@ -937,3 +937,16 @@ def test_a_script_timeout_is_rounded_up_for_the_node():
     shell = Shell(events, {})
     bootstrap_ct(api, shell, guest(), {"boot": ["b"], "timeout": 1.5}, progress=print)
     assert shell.limits == [["timeout", "-k", "10", "2"]]
+
+
+def test_the_scripts_are_refused_before_anything_is_mounted_when_the_login_reaches_another_node():
+    class OtherNode(Shell):
+        def ensure_node(self, node):
+            raise ShellError(f"the guest is on node {node}, but the SSH login reaches node other")
+
+    events = Events()
+    _, api = node(events)
+    shell = OtherNode(events)
+    with pytest.raises(ShellError, match="the guest is on node pve, but the SSH login reaches node other"):
+        bootstrap_ct(api, shell, guest(), {"chroot": ["a"], "boot": ["b"]}, progress=print)
+    assert not any(entry.startswith("shell:") for entry in events.log)  # nothing ran on the node

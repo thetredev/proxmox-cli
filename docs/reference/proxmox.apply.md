@@ -127,6 +127,14 @@ see `planfile.check_plan`).
 
 ## Internal
 
+### `_needs_the_guests_node`
+
+```python
+def _needs_the_guests_node(plan: Plan) -> bool
+```
+
+Whether the plan needs SSH to the guest's node: raw options, or bootstrap of a CT it creates.
+
 ### class `_IdTaken`
 
 ```python
