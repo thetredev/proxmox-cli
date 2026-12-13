@@ -474,5 +474,55 @@ Results of the nine probes:
 - [ ] PF7 write the policy down
 
 
+## HCL input validation pass (done)
+
+Method (all offline; the scripts and test files were temporary and are removed):
+- Injection fuzz: every string leaf of `tests/ct/snippet.hcl` (89) and `tests/vm/snippet.hcl` (65) was replaced, one at a time, by 8 payloads (a comma plus a second key, a newline plus a second key, a trailing newline, `;`, a space, `../`, quotes, shell metacharacters). Each result went through `validate`, `canonicalize` and `create_steps`, and the step parameters were searched for the raw payload. The same was done with every dict key renamed (block labels, mount paths, device paths, network names, alias and ipset names).
+- Type fuzz: every leaf replaced by 11 odd values (bool, float, negative, 10**30, NaN, None, empty list / map, nested list, empty string, a 100,000-character string): 1,661 CT and 1,221 VM mutations.
+- CLI probes of `ct validate` on crafted files: duplicate keys, include loops, absolute and `..` includes, includes of files that are not HCL, deep nesting, a NUL byte, a 20 MiB file, 20,000 variables.
+Reviewed by reading: `ct_validation.render_script` and the bootstrap command builders.
+
+### H1. `includes` can read any file, and the parse error prints its content (medium-high)
+- `includes = [...]` accepts absolute paths and `..` paths; any readable file is opened and parsed as HCL.
+- A file that is not valid HCL produces `invalid HCL2 in <file>: Unexpected token Token('STRING_CHARS', '...')`, and the token text is the file's own content. Confirmed with a file shaped like `.env` (fake values): the error showed `PROXMOX_TOKEN_NAME=ci` and `PROXMOX_TOKEN_VALUE=FAKE-SECRET-123`. With `/proc/self/environ` the error printed the process's whole environment in one token.
+- Who this matters for: anyone who runs `proxmox` on configuration they did not write alone (a merge request in CI, a shared repository, a downloaded example). A one-line `includes = [".env"]` or `["/proc/self/environ"]` puts the API token in the job log. `report.sanitize` neutralises control characters, not secrets.
+- Fix: (1) confine includes to the directory of the top-level file (resolve the path, refuse anything that is not below it, also through symlinks) and refuse absolute paths; (2) make parse errors show only `file:line:column` and the expected tokens, never the offending token's text, or cut it to a few characters.
+
+### H2. No limit on the size of configuration input (medium-low)
+- A 20 MiB file made `ct validate` use 4.1 GiB peak memory (about 200 times the input) and 1.9 s before the 8,192-character rule on `description` rejected it. There is no size limit on the file or on an include, so a large file or a chain of includes exhausts memory on the machine that runs the tool (CI runners especially). A map with 20,000 variables is accepted (2.1 s, 155 MiB).
+- Fix: check the file size before parsing (for example 1 MiB; configurable), a limit on the number of includes and on collection sizes. Also listed in the memory pass.
+
+### H3. Numbers without an upper bound crash the plan file writer (medium-low)
+- `memory.dedicated`, `memory.swap`, `startup.up` / `down` / `order`, `device.uid` / `gid` and `network.rate_limit` accept 10**30. The plan builds with no failed check, then `planfile.dumps` raises `OverflowError: Integer value out of range` (msgpack), which `main` reports as `internal error` with exit 2. Applying without a plan file would send the number to Proxmox, which rejects it at apply time instead of at validation.
+- Fix: bounds from the Proxmox API limits in each validator, and a default maximum (for example 2**53) in `check_int`; also convert `OverflowError` and `ValueError` from `dumps` into `PlanFileError`.
+
+### H4. A duplicated attribute silently keeps the last value (low-medium)
+- `hostname = "first"` then `hostname = "second"` validates and `--json` shows `second`. A duplicated block is rejected ("only one memory block is allowed"), so the two cases are inconsistent. A copy-and-paste mistake (two `memory` values, two `tags` lines) changes the configuration without a message.
+- Fix: detect repeated attribute names at parse time (the parser returns a merged dict, so this needs a look at the syntax tree, or a pre-scan of top-level attribute names per block) and report `duplicate attribute hostname at line N`.
+
+### H5. Deep nesting ends as an internal error (low)
+- `tags = [[[...]]]` nested 5,000 deep raises `RecursionError` -> `internal error`, exit 2. The map variant is reported as a clean `invalid HCL2` error, so the list case is just not caught.
+- Fix: catch `RecursionError` in the loader and report "nested too deeply"; optionally cap the depth.
+
+### H6. Where configuration values reach a shell (informational, by reading)
+- Bootstrap scripts and `bootstrap { variables }`: shell by design. Variables are inserted raw by `{{ NAME }}`; the YAML-style operators (`{{ NAME | }}`, `plain`, ...) exist for quoting. A variable that contains a quote or `$()` is the author's responsibility (the docs say so); only a trailing newline was accepted in a fuzzed variable.
+- `bootstrap.internet.host` is checked by `PING_HOST`; host names by `validate_hostname`; scripts and config text travel on stdin, never in argv (`STDIN_SCRIPT`, `WRITE_SCRIPT`).
+- `password_file` / `password_env` read from the machine that applies (security finding 4).
+- Values in a plan file bypass all of this (security finding 1).
+
+### What held up
+- Injection: of 154 string leaves x 8 payloads, only 17 (CT) and 7 (VM) leaves accept any payload, and they are free-text options whose API parameter is a plain value: `description`, `entrypoint`, `environment` values (joined with NUL; control characters are rejected), passwords, firewall comments, and `vga` (a property string by design). No block label, mount path, device path, network name or alias name accepted any payload.
+- Types: 0 crashes outside `ConfigError` in 2,882 type mutations; booleans, floats and negative numbers are accepted only where the option is of that type.
+- A NUL byte in a host name is rejected with a clear message; include loops are detected and named; duplicate blocks are rejected; the 8,192-character limit on text works.
+
+### Fix checklist (not started)
+- [ ] H1 confine includes; no token text in parse errors (do first: cheap and the most exposed)
+- [ ] H2 size limit before parsing
+- [ ] H3 upper bounds; `PlanFileError` for `dumps` errors
+- [ ] H4 duplicate attributes
+- [ ] H5 `RecursionError` -> `ConfigError`
+- [ ] H6 keep in mind when writing the README warning for bootstrap variables
+
+
 ## Still to analyse
-Documentation accuracy, HCL input validation, performance, memory.
+Documentation accuracy, performance, memory.
