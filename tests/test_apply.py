@@ -1,4 +1,5 @@
 import copy
+import signal
 import time
 from dataclasses import replace
 from typing import Any
@@ -12,6 +13,7 @@ from hcl_helpers import parse
 from plan_samples import alma_config, build, drifted_responses, new_ct_responses
 from proxmox import apply as apply_module
 from proxmox.apply import ApplyError, ApplyInterrupted, StateChangedError, apply_plan
+from proxmox.interrupts import Terminated
 from proxmox.plan import PlanError
 from proxmox.plan_model import Check, Step, state_digest
 from proxmox.selection import Selection, SelectionError
@@ -1325,6 +1327,43 @@ def test_ctrl_c_during_a_step_says_how_far_the_apply_got():
     assert message.startswith("interrupted during step 4/10 (set the firewall options), which may or may not")
     assert "3 earlier step(s) were applied and are not rolled back" in message
     assert isinstance(caught.value, ApplyError)
+
+
+def test_a_termination_signal_during_a_step_is_an_interruption_with_the_signal_s_exit_status():
+    plan = build(new_ct_responses())[0]
+    _responses, api = creation_node()
+    calls = iter([None, Terminated(signal.SIGTERM)])
+
+    def terminate_the_second_write(method, path, params):
+        error = next(calls, None)
+        if error is not None:
+            raise error
+
+    api.on_write = terminate_the_second_write
+
+    with pytest.raises(ApplyInterrupted) as caught:
+        run(plan, api)
+
+    assert caught.value.status == 143
+    assert str(caught.value).startswith("interrupted during step 4/10 (set the firewall options)")
+
+
+def test_ctrl_c_during_a_step_has_exit_status_130():
+    plan = build(new_ct_responses())[0]
+    _responses, api = creation_node()
+    calls = iter([None, KeyboardInterrupt()])
+
+    def interrupt_the_second_write(method, path, params):
+        error = next(calls, None)
+        if error is not None:
+            raise error
+
+    api.on_write = interrupt_the_second_write
+
+    with pytest.raises(ApplyInterrupted) as caught:
+        run(plan, api)
+
+    assert caught.value.status == 130
 
 
 def test_every_step_is_logged_for_debugging_without_secrets(caplog):

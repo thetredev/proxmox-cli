@@ -40,6 +40,7 @@ nav = [
             { "proxmox.docgen" = "reference/proxmox.docgen.md" },
             { "proxmox.firewall" = "reference/proxmox.firewall.md" },
             { "proxmox.guest_types" = "reference/proxmox.guest_types.md" },
+            { "proxmox.interrupts" = "reference/proxmox.interrupts.md" },
             { "proxmox.lab" = "reference/proxmox.lab.md" },
             { "proxmox.manpage" = "reference/proxmox.manpage.md" },
             { "proxmox.manual" = "reference/proxmox.manual.md" },

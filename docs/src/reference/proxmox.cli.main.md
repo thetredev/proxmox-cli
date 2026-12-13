@@ -7,13 +7,13 @@ Source: `proxmox/cli/main.py`
 `proxmox`: parse the command line, run the command, report errors and set the exit status.
 
 Exit status: 0 success, 1 a failure the user can act on (`error: ...`), 2 an internal error
-(a bug; `--debug` shows the traceback), 130 interrupted (Ctrl-C).
+(a bug; `--debug` shows the traceback), 130 interrupted (Ctrl-C), 128 + the signal number when SIGTERM or
+SIGHUP ended it (`proxmox.interrupts`).
 
 ## Constants
 
 - `EXIT_ERROR`
 - `EXIT_INTERNAL`
-- `EXIT_INTERRUPTED`
 
 ## Public
 

@@ -28,7 +28,17 @@ interrupt (Ctrl-C) stops it as well, and says how far it got.
 class ApplyInterrupted(ApplyError)
 ```
 
-The user interrupted the apply (Ctrl-C); the message says which steps ran.
+The user interrupted the apply (Ctrl-C) or a termination signal did; the message says which steps ran.
+
+`status` is the exit status the command ends with (130 for Ctrl-C, 128 + the signal number otherwise).
+
+#### `__init__`
+
+```python
+def __init__(self, message: str, status: int=EXIT_INTERRUPTED) -> None
+```
+
+Keep the exit status with the message.
 
 ### class `StateChangedError`
 

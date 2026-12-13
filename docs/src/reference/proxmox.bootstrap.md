@@ -25,6 +25,9 @@ its output is shown line by line while it runs, and it may run for `timeout` sec
 - `ENTER_POLL_INTERVAL`
 - `INTERNET_TIMEOUT`
 - `SCRIPT_TIMEOUT`
+- `NODE_KILL_GRACE`
+- `NODE_TIMEOUT_STATUS`
+- `LOCAL_TIMEOUT_MARGIN`
 - `ConfirmOffline`
 
 ## Public
@@ -185,13 +188,16 @@ def _mount(shell: Shell, vmid: int) -> str
 
 `pct mount`: where the CT's file system is now.
 
-### `_unmount`
+### `_release`
 
 ```python
-def _unmount(shell: Shell, vmid: int) -> None
+def _release(shell: Shell, vmid: int, *, failing: bool) -> None
 ```
 
-Unmount the CT's volumes; a failure is a warning, never an error that hides another.
+Unmount the CT's volumes after its scripts.
+
+A failed unmount leaves the CT mounted and therefore locked, so it is an error, unless a script already failed:
+that error is the one raised, and the unmount failure is logged as well (raising here would replace it).
 
 ### `_enter`
 
@@ -216,6 +222,10 @@ def _run(shell: Shell, command: list[str], script: str, what: str, timeout: floa
 ```
 
 Run `script` with `command` (which reads it from stdin), showing its output as it comes.
+
+The node's `timeout` stops the script after `timeout` seconds, so nothing keeps running on the node once the
+tool has given up. The tool itself waits a little longer, so a stop by the node is what gets reported. (The
+node's own status 124 is taken for that stop; a script that exits 124 itself is reported the same way.)
 
 ### `_last_line`
 

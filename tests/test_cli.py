@@ -1,7 +1,9 @@
 import argparse
 import json
 import logging
+import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +17,7 @@ from proxmox import cli, report
 from proxmox.apply import ApplyInterrupted
 from proxmox.cli import commands, parser
 from proxmox.config import ConfigError
+from proxmox.interrupts import Terminated
 from proxmox.pve import LoggedApi
 from samples import MINIMAL_CT
 
@@ -236,6 +239,34 @@ def test_ctrl_c_exits_with_130(monkeypatch, capsys):
     monkeypatch.setattr(commands, "print_pve_version", raising(KeyboardInterrupt()))
     assert cli.main(["pve", "version"]) == 130
     assert capsys.readouterr().err == "error: interrupted\n"
+
+
+def test_sigterm_during_a_command_ends_it_with_143_after_the_cleanup_has_run(monkeypatch, capsys):
+    cleaned_up = []
+
+    def terminated(args, reporter):
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        finally:
+            cleaned_up.append(True)
+
+    monkeypatch.setattr(commands, "print_pve_version", terminated)
+    assert cli.main(["pve", "version"]) == 143
+    assert cleaned_up == [True]
+    assert capsys.readouterr().err == "error: terminated by SIGTERM\n"
+
+
+def test_sighup_ends_a_command_with_129(monkeypatch, capsys):
+    monkeypatch.setattr(commands, "print_pve_version", raising(Terminated(signal.SIGHUP)))
+    assert cli.main(["pve", "version"]) == 129
+    assert capsys.readouterr().err == "error: terminated by SIGHUP\n"
+
+
+def test_an_apply_ended_by_a_signal_exits_with_the_signal_status(monkeypatch, capsys):
+    error = ApplyInterrupted("interrupted during step 2/3 (x)", status=143)
+    monkeypatch.setattr(commands, "print_pve_version", raising(error))
+    assert cli.main(["pve", "version"]) == 143
+    assert "error: interrupted during step 2/3 (x)" in capsys.readouterr().err
 
 
 def test_an_interrupted_apply_says_how_far_it_got_and_exits_with_130(monkeypatch, capsys):

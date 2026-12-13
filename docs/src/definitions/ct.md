@@ -687,8 +687,8 @@ network "net0" {
 ##            appended ones. Across `includes` they are ADDED UP, in the order the files are read
 ##            (unlike `chroot` and `boot`, which the including file replaces), so a template can
 ##            add scripts without the file that uses it having to copy the template's list.
-##   timeout  seconds each script may run (1 - 86400); a script that runs longer stops the apply
-##            with an error (it may go on running on the node). Default: 1800.
+##   timeout  seconds each script may run (1 - 86400); a script that runs longer is stopped on the node and
+##            stops the apply with an error. Default: 1800.
 ##   internet { }  (optional block, for `boot` only) make the CT prove internet access first:
 ##            check    true: the CT has to ping `host` (3 packets, from inside the CT, so it needs
 ##                     `ping`) before the first `boot` script runs. Default: false (no check).

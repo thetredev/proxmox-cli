@@ -27,6 +27,7 @@ The modules of `src/proxmox`.
 - [`proxmox.docgen`](proxmox.docgen.md): The documentation under `docs/`, generated from the code and the manual pages.
 - [`proxmox.firewall`](proxmox.firewall.md): The firewall of a guest (CT or VM): its options, rules, aliases and IP sets.
 - [`proxmox.guest_types`](proxmox.guest_types.md): The kinds of guest this tool manages, each with the functions the generic modules call for it.
+- [`proxmox.interrupts`](proxmox.interrupts.md): Interrupts: Ctrl-C and the termination signals, handled the same way.
 - [`proxmox.lab`](proxmox.lab.md): The Proxmox lab VM: boot it with QEMU, wait until it answers, shut it down cleanly.
 - [`proxmox.manpage`](proxmox.manpage.md): The manual pages, generated from the command line definition and `configs/*.hcl`.
 - [`proxmox.manual`](proxmox.manual.md): `proxmox man ... install`: put a manual page where `man` finds it.

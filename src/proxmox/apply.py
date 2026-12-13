@@ -31,6 +31,7 @@ from proxmox.ct_raw import (
 from proxmox.ct_state import KIND_CT, Guest, GuestKind, PveReader, guest_path
 from proxmox.ct_validation import is_cgroup_device_rule
 from proxmox.guest_types import GuestType, UnmanagedKindError, guest_type
+from proxmox.interrupts import EXIT_INTERRUPTED, exit_status
 from proxmox.plan import Confirm, plan_desired
 from proxmox.plan_model import (
     ACTION_CREATE,
@@ -62,7 +63,15 @@ _METHODS = ("POST", "PUT", "DELETE", METHOD_SSH, METHOD_DESTROY)
 
 
 class ApplyInterrupted(ApplyError):
-    """The user interrupted the apply (Ctrl-C); the message says which steps ran."""
+    """The user interrupted the apply (Ctrl-C) or a termination signal did; the message says which steps ran.
+
+    ``status`` is the exit status the command ends with (130 for Ctrl-C, 128 + the signal number otherwise).
+    """
+
+    def __init__(self, message: str, status: int = EXIT_INTERRUPTED) -> None:
+        """Keep the exit status with the message."""
+        super().__init__(message)
+        self.status = status
 
 
 class StateChangedError(ApplyError):
@@ -237,7 +246,8 @@ def _run_steps(
             raise error from exc
         except KeyboardInterrupt as exc:
             raise ApplyInterrupted(
-                f"interrupted during {where}, which may or may not have taken effect; {applied}"
+                f"interrupted during {where}, which may or may not have taken effect; {applied}",
+                status=exit_status(exc),
             ) from exc
         log.debug("%s %s %s (%.2f s)", step.method, step.path, redact(step.params), time.monotonic() - started)
     return len(steps)

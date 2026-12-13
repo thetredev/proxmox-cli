@@ -315,8 +315,8 @@ Run offline: `proxmox vm init` / `ct init` into bad directories, `ct validate` o
 
 ### Fix checklist (not started)
 - [ ] R1 API timeout setting, retry GETs, wording for writes
-- [ ] R2 SIGTERM / SIGHUP handlers
-- [ ] R3 node-side `timeout` for bootstrap scripts; unmount failure is an error
+- [x] R2 SIGTERM / SIGHUP handlers: `interrupts.py` raises `Terminated`, a `KeyboardInterrupt`, while a command runs, so the cleanup that handles Ctrl-C (bootstrap's unmount, the kept snapshots, `ApplyInterrupted`) runs for them too; exit 143 (SIGTERM) / 129 (SIGHUP). Tests: `tests/test_interrupts.py` (a real `SIGTERM` to the process; handlers restored), `test_cli.py` (exit status, cleanup ran), `test_apply.py` (status carried by `ApplyInterrupted`). Limit: a second signal during the cleanup raises again inside it, as a second Ctrl-C does.
+- [x] R3 node-side `timeout` for bootstrap scripts: every script runs as `timeout -k 10 <seconds> ...` on the node, the tool waits 30 s longer, status 124 is reported as "ran longer than N seconds and was stopped on the node". Unmount: a failure after good scripts is an error (`pct unmount N failed ...; run pct unmount N`); after a failed script it is logged and the script's error is raised. Limits: a `boot` script runs under `pct exec`, so the node's stop ends that client but may leave processes started inside the CT running; a script that exits 124 itself is reported the same way; `timeout` must exist on the node (coreutils, standard on PVE).
 - [ ] R4 `OSError` -> `ConfigError` (scaffold, import) and a catch-all in `main`
 - [ ] R5 exclusive creation, atomic scaffold, temp-file cleanup in `write_plan`
 - [ ] R6 SSH keepalive and dead-transport detection

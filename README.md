@@ -288,7 +288,8 @@ The short options combine: `-fy`, `-yf`, `-fv`.
 
 Exit status: 0 success, 1 an error (`error: ...`), 2 an internal error (a bug: `internal error: ...`;
 `--debug` shows the details) or a usage error, 130 interrupted (Ctrl-C; an interrupted apply says
-which steps ran).
+which steps ran). SIGTERM and SIGHUP (a cancelled CI job, a closed terminal) are handled like Ctrl-C,
+so the same cleanup runs and nothing is left mounted; the status is 143 for SIGTERM, 129 for SIGHUP.
 
 ### Tool and PVE
 
@@ -811,15 +812,18 @@ something was left):
 1. `chroot`: the CT is stopped (shut down first if it runs), its volumes are mounted with
    `pct mount`, and each script runs on the PVE host in that root file system with
    `systemd-nspawn` (not booted), as `sh -e`. The volumes are unmounted afterwards, also after a
-   failed script.
+   failed script. If the unmount fails, the apply stops with an error that says to run
+   `pct unmount` (the CT stays mounted and locked); after a failed script the unmount failure is
+   logged and the script's error is the one reported.
 2. The CT is started, whatever `boot` says.
 3. `boot`: `pct exec` is tried until it gets in (up to 2 minutes; the CT's address is not
    checked), then `Bootstrapping CT ... ` is printed and each script runs inside the CT as `sh -e`.
    Internet access is not checked either, unless you ask for it (see below).
 
 A failing script stops the apply with an error, and so does a script that runs longer than
-`timeout` seconds (`bootstrap { timeout = 1800 }`, the default; the script may go on running on
-the node). The scripts run on the node over the SSH login of `PROXMOX_SSH_PUBKEY` (as root), and
+`timeout` seconds (`bootstrap { timeout = 1800 }`, the default). The node stops such a script itself
+(`timeout`, then KILL 10 seconds later), so nothing is left running there. A `boot` script is run by
+`pct exec`, and stopping that on the node does not necessarily stop the processes it started inside the CT. The scripts run on the node over the SSH login of `PROXMOX_SSH_PUBKEY` (as root), and
 `systemd-container` has to be installed there. The block runs only for a CT that the apply
 created, never for an existing one, unless you pass `--bootstrap`.
 

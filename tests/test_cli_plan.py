@@ -1370,6 +1370,8 @@ class BootstrapShell(FakeShell):
         self.commands = []
 
     def run(self, command, *, stdin=None, timeout=None, on_output=None):
+        if command[:3] == ["timeout", "-k", "10"]:  # a script's limit on the node: the command is what is compared
+            command = command[4:]
         # a script comes on stdin: it is shown in place of the last argument (STDIN_SCRIPT)
         self.commands.append(command if stdin is None else [*command[:-1], stdin.decode()])
         if command[:2] == ["pct", "mount"]:
@@ -1521,7 +1523,7 @@ class OfflineShell(BootstrapShell):
     """Like BootstrapShell, but `ping` (run as `timeout 30 pct exec ... ping`) fails."""
 
     def run(self, command, **options):
-        if command[0] == "timeout":
+        if command[0] == "timeout" and command[1] != "-k":  # the ping (a script's limit is `timeout -k`)
             self.commands.append(command)
             return "", "ping: connect: Network is unreachable\n", 2
         return super().run(command, **options)

@@ -13,6 +13,7 @@ from proxmox.bootstrap import (
     CHROOT,
     ENTER_POLL_INTERVAL,
     ENTER_TIMEOUT,
+    LOCAL_TIMEOUT_MARGIN,
     SCRIPT_TIMEOUT,
     InternetCheck,
     ResumePoint,
@@ -67,6 +68,7 @@ class Shell(FakeShell):
         self.commands: list[list[str]] = []
         self.argv: list[list[str]] = []
         self.timeouts: list[float | None] = []
+        self.limits: list[list[str]] = []  # the node's ``timeout`` in front of a script
 
     def read_ct_config(self, node, vmid):
         self.events.log.append("shell: read config")
@@ -79,6 +81,13 @@ class Shell(FakeShell):
         if script is not None:
             assert command[-1] == STDIN_SCRIPT, command
         self.argv.append(command)
+        if command[:3] == [
+            "timeout",
+            "-k",
+            "10",
+        ]:  # the node's limit on a script: recorded apart, the rest is what runs
+            self.limits.append(command[:4])
+            command = command[4:]
         self.timeouts.append(timeout)
         self.commands.append(command if script is None else [*command[:-1], script])
         self.events.log.append(f"shell: {' '.join(command[:2])}")
@@ -220,11 +229,11 @@ def test_initial_scripts_run_in_the_mounted_rootfs_then_the_ct_starts_then_boot_
     nspawns = [c for c in shell.commands if c[0] == "systemd-nspawn"]
     assert [c[-1] for c in nspawns] == ["echo one", "echo two"]
     assert all("/var/lib/lxc/100/rootfs" in c and "--private-users=100000:65536" in c for c in nspawns)
-    assert shell.argv[-1] == pct_exec_command(100)
+    assert shell.argv[-1] == ["timeout", "-k", "10", "1800", *pct_exec_command(100)]
     assert shell.commands[-1][-1] == "systemctl enable x"
     assert "Bootstrapping CT 100 - alma ..." in messages
     scripts = [timeout for command, timeout in zip(shell.commands, shell.timeouts, strict=True) if command[0] != "pct"]
-    assert scripts == [SCRIPT_TIMEOUT, SCRIPT_TIMEOUT]
+    assert scripts == [SCRIPT_TIMEOUT + LOCAL_TIMEOUT_MARGIN, SCRIPT_TIMEOUT + LOCAL_TIMEOUT_MARGIN]
 
 
 def test_scripts_never_travel_as_arguments():
@@ -236,10 +245,7 @@ def test_the_block_sets_how_long_a_script_may_run():
     _, shell, _, _ = run({"chroot": ["a"], "boot": ["b"], "timeout": 60})
     assert [
         timeout for command, timeout in zip(shell.argv, shell.timeouts, strict=True) if command[-1] == STDIN_SCRIPT
-    ] == [
-        60,
-        60,
-    ]
+    ] == [60 + LOCAL_TIMEOUT_MARGIN, 60 + LOCAL_TIMEOUT_MARGIN]  # the node's limit is 60 seconds, the tool's 90
 
 
 def test_a_script_that_runs_too_long_is_an_error():
@@ -404,13 +410,13 @@ def test_a_failed_mount_is_an_error_and_nothing_is_unmounted():
     assert "shell: pct unmount" not in events.log
 
 
-def test_a_failed_unmount_is_only_a_warning(caplog):
+def test_a_failed_unmount_after_good_scripts_is_an_error_and_the_CT_is_not_started():
     events = Events()
     _, api = node(events)
     shell = Shell(events, {"unmount": ("", "busy\n", 1)})
-    bootstrap_ct(api, shell, guest(), {"chroot": ["a"]}, progress=print)
-    assert "pct unmount 100 failed: busy" in caplog.text
-    assert "api: POST status/start" in events.log
+    with pytest.raises(ApplyError, match="pct unmount 100 failed: busy; the CT stays mounted and locked"):
+        bootstrap_ct(api, shell, guest(), {"chroot": ["a"]}, progress=print)
+    assert "api: POST status/start" not in events.log
 
 
 def test_an_unmount_that_cannot_reach_the_node_does_not_hide_the_failed_script(caplog):
@@ -459,7 +465,7 @@ class PingShell(Shell):
         self.pings = 0
 
     def run(self, command, **options):
-        if command[0] != "timeout":
+        if command[0] != "timeout" or command[1] == "-k":  # not the ping: a script's limit (see `Shell`)
             return super().run(command, **options)
         self.commands.append(command)
         self.events.log.append("shell: ping")
@@ -903,3 +909,31 @@ def test_the_earlier_snapshots_that_cannot_be_removed_are_a_warning(caplog):
     snapshots.remove_earlier(("proxmox-1",))
 
     assert "the snapshot proxmox-1 of CT 100 stays (remove it yourself)" in caplog.text
+
+
+def test_each_script_runs_under_the_node_s_timeout_and_the_tool_waits_a_little_longer():
+    events = Events()
+    _, api = node(events)
+    shell = Shell(events, {})
+    bootstrap_ct(api, shell, guest(), {"chroot": ["a"], "boot": ["b"]}, progress=print)
+
+    assert shell.limits == [["timeout", "-k", "10", "1800"], ["timeout", "-k", "10", "1800"]]
+    nspawn = [t for c, t in zip(shell.commands, shell.timeouts, strict=True) if c[0] == "systemd-nspawn"]
+    assert nspawn == [1830]  # the tool gives up 30 seconds after the node stopped the script
+
+
+def test_a_script_the_node_stopped_is_reported_as_such_and_the_CT_is_still_unmounted():
+    events = Events()
+    _, api = node(events)
+    shell = Shell(events, {"bad": ("", "", 124)})
+    with pytest.raises(ApplyError, match="chroot script 1 ran longer than 1800 seconds and was stopped on the node"):
+        bootstrap_ct(api, shell, guest(), {"chroot": ["bad"]}, progress=print)
+    assert events.log[-1] == "shell: pct unmount"
+
+
+def test_a_script_timeout_is_rounded_up_for_the_node():
+    events = Events()
+    _, api = node(events)
+    shell = Shell(events, {})
+    bootstrap_ct(api, shell, guest(), {"boot": ["b"], "timeout": 1.5}, progress=print)
+    assert shell.limits == [["timeout", "-k", "10", "2"]]

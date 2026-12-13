@@ -14,6 +14,7 @@ its output is shown line by line while it runs, and it may run for ``timeout`` s
 """
 
 import logging
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -40,6 +41,9 @@ ENTER_TIMEOUT = 120.0  # seconds that `pct exec` is retried before the CT counts
 ENTER_POLL_INTERVAL = 1.0  # seconds between two tries of `pct exec`
 INTERNET_TIMEOUT = 300  # seconds the CT gets to reach the internet, unless `internet { timeout }` says otherwise
 SCRIPT_TIMEOUT = 1800  # seconds a script may run, unless `bootstrap { timeout }` says otherwise
+NODE_KILL_GRACE = 10  # seconds after the node's `timeout` has asked a script to stop, before it kills it
+NODE_TIMEOUT_STATUS = 124  # the exit status of the node's `timeout` when it stopped the script
+LOCAL_TIMEOUT_MARGIN = 30  # seconds the tool waits beyond the script's timeout: the node stops the script first
 _MOUNT_PATH = re.compile(r"'([^']+)'")
 
 # The description of the snapshot before a script (see ``bootstrap_ct``): the trace a failed bootstrap leaves.
@@ -267,6 +271,7 @@ def _run_chroot(
     total = len(scripts)
     if snapshots is None or not snapshots.active():
         root = _mount(shell, guest.vmid)
+        failing = True
         try:
             for position, script in enumerate(scripts, start=1):
                 if position < first:
@@ -274,25 +279,28 @@ def _run_chroot(
                 progress(f"Running chroot script {position}/{total} in {root} (systemd-nspawn, not booted) ...")
                 command = nspawn_command(root, private_users=private_users)
                 _run(shell, command, script, f"chroot script {position}", timeout, show)
+            failing = False
         finally:
-            _unmount(shell, guest.vmid)  # also after a failed script: a mounted CT cannot be started
+            _release(shell, guest.vmid, failing=failing)  # also after a failed script: a mounted CT cannot be started
         return
 
     # A mounted CT is locked: a snapshot can be neither taken nor removed while it is mounted. So each script
     # gets its own mount, inside its snapshot. A first mount tells where the CT is mounted.
     root = _mount(shell, guest.vmid)
-    _unmount(shell, guest.vmid)
+    _release(shell, guest.vmid, failing=False)
     for position, script in enumerate(scripts, start=1):
         if position < first:
             continue
         progress(f"Running chroot script {position}/{total} in {root} (systemd-nspawn, not booted) ...")
         with guarded(snapshots, f"bootstrap script {position}/{total}"):
             mounted = _mount(shell, guest.vmid)
+            failing = True
             try:
                 command = nspawn_command(mounted, private_users=private_users)
                 _run(shell, command, script, f"chroot script {position}", timeout, show)
+                failing = False
             finally:
-                _unmount(shell, guest.vmid)
+                _release(shell, guest.vmid, failing=failing)
 
 
 def _mount(shell: Shell, vmid: int) -> str:
@@ -303,15 +311,26 @@ def _mount(shell: Shell, vmid: int) -> str:
     return mounted_root(stdout + stderr, vmid)
 
 
-def _unmount(shell: Shell, vmid: int) -> None:
-    """Unmount the CT's volumes; a failure is a warning, never an error that hides another."""
+def _release(shell: Shell, vmid: int, *, failing: bool) -> None:
+    """Unmount the CT's volumes after its scripts.
+
+    A failed unmount leaves the CT mounted and therefore locked, so it is an error, unless a script already failed:
+    that error is the one raised, and the unmount failure is logged as well (raising here would replace it).
+    """
     try:
         _, unmount_error, unmount_status = shell.run(["pct", "unmount", str(vmid)])
+        if unmount_status == 0:
+            return
+        problem = _last_line(unmount_error, unmount_status)
     except ShellError as exc:
-        log.warning("pct unmount %s failed: %s", vmid, exc)
+        problem = str(exc)
+    message = (
+        f"pct unmount {vmid} failed: {problem}; the CT stays mounted and locked: run `pct unmount {vmid}` on the node"
+    )
+    if failing:
+        log.error(message)
         return
-    if unmount_status != 0:
-        log.warning("pct unmount %s failed: %s", vmid, _last_line(unmount_error, unmount_status))
+    raise ApplyError(message)
 
 
 def _enter(shell: Shell, guest: Guest, timeout: float, timing: Timing) -> None:
@@ -363,11 +382,21 @@ def _require_internet(
 
 
 def _run(shell: Shell, command: list[str], script: str, what: str, timeout: float, show: Output) -> None:
-    """Run ``script`` with ``command`` (which reads it from stdin), showing its output as it comes."""
+    """Run ``script`` with ``command`` (which reads it from stdin), showing its output as it comes.
+
+    The node's ``timeout`` stops the script after ``timeout`` seconds, so nothing keeps running on the node once the
+    tool has given up. The tool itself waits a little longer, so a stop by the node is what gets reported. (The
+    node's own status 124 is taken for that stop; a script that exits 124 itself is reported the same way.)
+    """
+    limited = ["timeout", "-k", str(NODE_KILL_GRACE), str(math.ceil(timeout)), *command]
     try:
-        _, _, status = shell.run(command, stdin=script.encode("utf-8"), timeout=timeout, on_output=show)
+        _, _, status = shell.run(
+            limited, stdin=script.encode("utf-8"), timeout=timeout + LOCAL_TIMEOUT_MARGIN, on_output=show
+        )
     except ShellError as exc:
         raise ApplyError(f"bootstrap {what}: {exc}") from exc
+    if status == NODE_TIMEOUT_STATUS:
+        raise ApplyError(f"bootstrap {what} ran longer than {timeout:g} seconds and was stopped on the node")
     if status != 0:
         raise ApplyError(f"bootstrap {what} failed with exit status {status}")
 

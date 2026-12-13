@@ -1,7 +1,8 @@
 """``proxmox``: parse the command line, run the command, report errors and set the exit status.
 
 Exit status: 0 success, 1 a failure the user can act on (``error: ...``), 2 an internal error
-(a bug; ``--debug`` shows the traceback), 130 interrupted (Ctrl-C).
+(a bug; ``--debug`` shows the traceback), 130 interrupted (Ctrl-C), 128 + the signal number when SIGTERM or
+SIGHUP ended it (``proxmox.interrupts``).
 """
 
 import sys
@@ -15,6 +16,7 @@ from proxmox.apply import ApplyInterrupted
 from proxmox.cli import commands
 from proxmox.cli.parser import GlobalOptions, parse_arguments, split_global_options
 from proxmox.config import ConfigError
+from proxmox.interrupts import Terminated, exit_status, termination_signals_as_interrupts
 from proxmox.plan import PlanError
 from proxmox.planfile import PlanFileError
 from proxmox.report import Reporter, configure_logging, sanitize
@@ -23,7 +25,6 @@ from proxmox.tasks import ApplyError
 
 EXIT_ERROR = 1
 EXIT_INTERNAL = 2
-EXIT_INTERRUPTED = 130  # 128 + SIGINT, as shells report it
 
 
 def user_errors() -> tuple[type[Exception], ...]:
@@ -54,13 +55,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_arguments(arguments)
     args.yes, args.force = options.yes, options.force
     try:
-        return getattr(commands, commands.COMMANDS[args.run])(args, Reporter(options.verbosity))
+        with termination_signals_as_interrupts():
+            return getattr(commands, commands.COMMANDS[args.run])(args, Reporter(options.verbosity))
     except ApplyInterrupted as exc:
         _report(exc, options)
-        return EXIT_INTERRUPTED
-    except KeyboardInterrupt:
-        _error("interrupted")
-        return EXIT_INTERRUPTED
+        return exc.status
+    except KeyboardInterrupt as exc:
+        _error(f"terminated by {exc.name}" if isinstance(exc, Terminated) else "interrupted")
+        return exit_status(exc)
     except user_errors() as exc:
         _report(exc, options)
         return EXIT_ERROR
