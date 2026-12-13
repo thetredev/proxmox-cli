@@ -19,9 +19,7 @@ def step_problem(step: Step, node: str, vmid: int) -> str | None
 
 Why `step` is not a call this tool makes on CT `vmid` (None: it is one).
 
-The path must be the CT's (or, to create it, the node's `lxc`), the parameters must be ones
-the tool sets there, and their values plain text or numbers; only the root password of a new
-CT may be a reference to a secret that is read when the plan is applied.
+The checks are shared with the other kinds (`step_check.check_step`).
 
 ### `property_string`
 
@@ -152,12 +150,6 @@ def _api_names(options: Iterable[Option]) -> dict[str, str]
 
 ```python
 def _api_pairs(options: tuple[Option, ...], *, first: str | None=None) -> tuple[tuple[str, str], ...]
-```
-
-### `_is_secret_reference`
-
-```python
-def _is_secret_reference(value: Any) -> bool
 ```
 
 ### `_text`

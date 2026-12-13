@@ -16,6 +16,7 @@ from proxmox.firewall import FIREWALL_STEP_SHAPES, firewall_steps
 from proxmox.model_common import api_value, gib, touched_options
 from proxmox.plan_model import OP_ADD, OP_REMOVE, VMID_PLACEHOLDER, Change, Step, parse_change_path
 from proxmox.schema import Kind, Option
+from proxmox.step_check import StepSpec, check_step
 from proxmox.vm_model import SCALAR_KEYS
 
 _TOP = schema.by_name(schema.TOP_LEVEL)
@@ -71,38 +72,20 @@ _STEP_SHAPES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
 )
 
 
+_SPEC = StepSpec(
+    KIND_VM,
+    _STEP_SHAPES,
+    _NUMBERED,
+    _DISK,
+)
+
+
 def step_problem(step: Step, node: str, vmid: int) -> str | None:
     """Why ``step`` is not a call this tool makes on VM ``vmid`` (None: it is one).
 
-    The path must be the VM's (or, to create it, the node's ``qemu``), the parameters must be ones the tool sets
-    there, and their values plain text or numbers.
+    The checks are shared with the other kinds (``step_check.check_step``).
     """
-    base = guest_path(node, KIND_VM)
-    if step.path == base:
-        below = ""
-    elif step.path.startswith(f"{base}/{vmid}/"):
-        below = step.path[len(f"{base}/{vmid}/") :]
-    else:
-        return f"unexpected API path {step.path!r}"
-    if ".." in below.split("/"):
-        return f"unexpected API path {step.path!r}"
-    allowed = next(
-        (keys for method, path, keys in _STEP_SHAPES if method == step.method and path.fullmatch(below)), None
-    )
-    if allowed is None:
-        return f"unexpected API path {step.path!r} for {step.method}"
-    numbered = below in ("", "config")
-    for key, value in step.params.items():
-        if key not in allowed and not (numbered and _NUMBERED.fullmatch(key)):
-            return f"unexpected parameter {key!r} for {step.method} {step.path}"
-        if isinstance(value, bool) or not isinstance(value, str | int | float):
-            return f"parameter {key!r} for {step.method} {step.path} must be text or a number"
-    for name in str(step.params.get("delete", "")).split(",") if "delete" in step.params else ():
-        if name in ("delete", "digest") or (name not in allowed and not (numbered and _NUMBERED.fullmatch(name))):
-            return f"unexpected option {name!r} to delete for {step.method} {step.path}"
-    if below == "resize" and not _DISK.fullmatch(str(step.params.get("disk"))):
-        return f"unexpected disk {step.params.get('disk')!r} to resize"
-    return None
+    return check_step(step, node, vmid, _SPEC)
 
 
 # --- values ----------------------------------------------------------------------------

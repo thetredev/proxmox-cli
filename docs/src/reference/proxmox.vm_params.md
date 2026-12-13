@@ -20,8 +20,7 @@ def step_problem(step: Step, node: str, vmid: int) -> str | None
 
 Why `step` is not a call this tool makes on VM `vmid` (None: it is one).
 
-The path must be the VM's (or, to create it, the node's `qemu`), the parameters must be ones the tool sets
-there, and their values plain text or numbers.
+The checks are shared with the other kinds (`step_check.check_step`).
 
 ### `disk_string`
 

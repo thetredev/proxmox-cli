@@ -49,6 +49,7 @@ The modules of `src/proxmox`.
 - [`proxmox.snapshot`](proxmox.snapshot.md): Snapshots of a CT: `proxmox ct snapshot` / `ct rollback`, and the safety net of every change.
 - [`proxmox.ssh`](proxmox.ssh.md): Running commands on the node over SSH, for what the Proxmox API cannot do.
 - [`proxmox.ssh_session`](proxmox.ssh_session.md): The SSH login to the node and running one command in its own channel (see `proxmox.ssh`).
+- [`proxmox.step_check`](proxmox.step_check.md): What a step of a plan may be: the check every kind of guest's `step_problem` is built on.
 - [`proxmox.tasks`](proxmox.tasks.md): Calls that change the node, and waiting for what they start: Proxmox tasks and CT states.
 - [`proxmox.validation_common`](proxmox.validation_common.md): Value rules that are not about one kind of guest: the block helpers of the validators, and checks of names, tags, descriptions, sizes, storages, volumes, MAC addresses, bridges, IP configuration and the limits of a network device (MTU, VLANs, rate).
 - [`proxmox.vm`](proxmox.vm.md): Loading of virtual machine (VM) definitions written in HCL2.

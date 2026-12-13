@@ -250,7 +250,7 @@ Similarity of same-named functions (1.00 = identical text): `_validate_startup` 
 - Fixes for security finding 1, C1, K2 and C4 live in the generic `apply` / `tasks` code and cover both kinds at once. K3 (raw writes) is CT only.
 
 ### Fix checklist (not started)
-- [ ] D1 one `step_problem`, shared helpers (do this together with security finding 1)
+- [x] D1 one `step_problem`, shared helpers (done with security finding 1). `src/proxmox/step_check.py`: `check_step(step, node, vmid, spec)` with a `StepSpec` per kind (kind, shapes, numbered and disk patterns, whether a secret root password is allowed); `ct_params.step_problem` and `vm_params.step_problem` are now one line each. The helpers `_api_names` / `_api_pairs` and the validators (`_validate_startup`, `_validate_memory`, `_validate_networks`) were NOT moved: they differ per kind (the CT's `first=` order, the VM's disk and NIC sets and its own option names), so sharing them would hide the differences rather than remove a copy. Finding 1 status: its fix still holds (`apply._require_steps_of_desired` compares the steps with those `desired` gives, and it runs whether or not `--trust-plan` was given; `test_a_forged_create_step_is_refused_even_though_each_part_looks_fine`); `step_check` is the value-independent check in front of it, and now also refuses percent-encoded dot segments.
 - [ ] D2 table-driven model skeleton (after C6)
 - [ ] D3 `GuestKind.command` in `report_kept`, test for both kinds
 - [ ] D4 capabilities on `GuestType`
@@ -358,7 +358,7 @@ Result: 19 of 20 mutants were killed, by a test that names the behaviour (for ex
 - The end-to-end suite is large and organised by risk (snapshots, command paths, `--hcl`, VMs); AGENTS.md names what is not yet run (VM power commands, VM snapshot / rollback).
 
 ### Fix checklist (not started)
-- [ ] T1 tests for `..` and other path tricks, both kinds (first, it is cheap)
+- [x] T1 tests for `..` and other path tricks, both kinds (`tests/test_step_check.py`: every call shape of both kinds with `..`, `%2e%2e` (any case), `.%2e`, `%2f..`, `%5c..`, an empty segment and a slash inserted at every position; disabling the guard makes 4 of them fail). Finding: `%2e%2e` in an alias or ipset name was accepted before; it is refused now (the guard decodes each segment first).
 - [x] T2 stateful `FakeApi` (also unblocks C6, C1, K1-K3): config, resize, firewall and create writes with the digest lock, a guest's `lock` (also the ones Proxmox's own snapshot / rollback / create tasks hold), tasks, snapshots, start / stop / shutdown / reboot and destroy are done (`tests/stateful_pve.py`), and every write is checked against the API schema gathered from the lab (`tests/pve_api_data.py`, `tests/pve_api_gather.py`; Proxmox VE 9.3.1, 2026-12-13T14:31:15Z; regenerate with `pytest --end-to-end-only --write-api-schema`, developer-only; `tests/e2e/test_lab_api_schema.py` fails when the lab's schema differs from the file). Not done: a `backup` lock (no backup call is modelled), formats the schema names but does not spell out (only the ones `pve_api_schema.py` implements are checked), and the other calls (migrate, clone, move disk).
 - [ ] T3 write the new expectations before changing C1, R1, R2, R4
 - [ ] T4 add `match` / follow-up assertions; tighten loose table rows
