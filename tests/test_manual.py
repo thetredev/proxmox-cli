@@ -22,6 +22,25 @@ def test_user_man_directory_follows_xdg(tmp_path):
     assert user_man_directory({"XDG_DATA_HOME": "/x"}, tmp_path) == Path("/x/man")
 
 
+def test_a_relative_xdg_data_home_is_ignored(tmp_path):
+    # U5: the XDG Base Directory specification ignores a relative value; the pages must not land below the cwd
+    assert user_man_directory({"XDG_DATA_HOME": "relative/data"}, tmp_path) == tmp_path / ".local" / "share" / "man"
+
+
+def test_a_symbolic_link_to_a_searched_directory_is_the_same_directory(page, tmp_path):
+    # U5: `manpath` may print a link to the directory; the install must not refuse because the paths differ
+    home = tmp_path / "home"
+    wanted = home / ".local/share/man"
+    (wanted / "man1").mkdir(parents=True)
+    link = tmp_path / "man-link"
+    link.symlink_to(wanted, target_is_directory=True)
+
+    target = install_page(page, search_path=lambda: [link], environ={}, home=home, is_root=False)
+
+    assert target == wanted / "man1" / "proxmox.1"
+    assert target.is_file()
+
+
 def test_a_user_installs_into_a_directory_man_already_searches(page, tmp_path):
     home = tmp_path / "home"
     wanted = home / ".local/share/man"
@@ -78,6 +97,28 @@ def test_man_search_path_reads_manpath(monkeypatch):
         manual.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "/a:/b/c\n", "")
     )
     assert man_search_path() == [Path("/a"), Path("/b/c")]
+
+
+def test_man_search_path_that_does_not_answer_is_an_error(monkeypatch):
+    # U5: `manpath` runs with a timeout, and a failing one is an error, not an empty search path
+    monkeypatch.setattr(manual.shutil, "which", lambda name: "/usr/bin/manpath")
+
+    def hang(command, **kwargs):
+        assert kwargs["timeout"] == manual.MANPATH_TIMEOUT
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(manual.subprocess, "run", hang)
+    with pytest.raises(ConfigError, match="did not answer within 10 s"):
+        man_search_path()
+
+
+def test_man_search_path_that_fails_is_an_error(monkeypatch):
+    monkeypatch.setattr(manual.shutil, "which", lambda name: "/usr/bin/manpath")
+    monkeypatch.setattr(
+        manual.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 3, "", "boom")
+    )
+    with pytest.raises(ConfigError, match="exit status 3"):
+        man_search_path()
 
 
 def test_man_search_path_without_manpath(monkeypatch):

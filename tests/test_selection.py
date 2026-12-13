@@ -606,13 +606,39 @@ def test_an_equals_sign_inside_brackets_belongs_to_the_path():
     assert selection.assignments[0].raw == "vmbr1"
 
 
+def test_a_quote_inside_a_word_is_an_ordinary_character():
+    # U4: an apostrophe in a description, or in a label in brackets, is not the start of a quoted part
+    assert assign("description=it's fine").assignments[0].raw == "it's fine"
+    assert assign('description="it\'s fine"').assignments[0].raw == "it's fine"
+    (item,) = Selection.parse(["mount_point[/srv/it's].size=2G"]).assignments
+    assert (item.selector.text, item.raw) == ("mount_point[/srv/it's].size", "2G")
+    (item,) = Selection.parse(['mount_point["/srv/it\'s"].size=2G']).assignments
+    assert (item.selector.text, item.raw) == ('mount_point["/srv/it\'s"].size', "2G")
+
+
+def test_a_mount_point_label_with_an_apostrophe_is_selected_and_assigned():
+    # U4: the label is /srv/it's; the selector and the assignment both name it
+    desired = {"mount_points": {"/srv/it's": {"size": "4G"}}}
+    changes = [Change("mount_point[/srv/it's].size", OP_CHANGE, "2G", "4G")]
+
+    assert paths(pick("mount_point[/srv/it's].size").split(changes, desired, {})[0]) == ["mount_point[/srv/it's].size"]
+    (item,) = assign("mount_point[/srv/it's].size=8G").assignments
+    assert (item.selector.text, item.raw) == ("mount_point[/srv/it's].size", "8G")
+
+
+def test_a_quoted_value_with_a_separator_and_a_stray_quote_inside_the_list_is_not_a_bracket_error():
+    # the value of a list is checked by its option; a stray quote there is a value error, not a bracket one
+    (item,) = assign('tags=["a",b"]').assignments
+
+    assert item.raw == '["a",b"]'
+
+
 @pytest.mark.parametrize(
     ("values", "message"),
     [
         (["=web"], "is not a path"),
         (["hostname=web,"], "empty selector"),
         (["description='a,b"], "unbalanced quotes"),
-        (['tags=["a",b"]'], "unbalanced"),
         (["tags=[a,b=1"], "unbalanced brackets"),
     ],
 )

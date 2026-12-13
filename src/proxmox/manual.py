@@ -26,19 +26,37 @@ STANDARD_SECTION = "1"
 SearchPath = Callable[[], list[Path]]
 
 
+MANPATH_TIMEOUT = 10  # seconds: `manpath` only prints a list, so a longer wait means something is wrong
+
+
 def man_search_path() -> list[Path]:
-    """The directories ``man`` searches for pages (``manpath``); ConfigError if there is no ``manpath``."""
+    """The directories ``man`` searches for pages (``manpath``); ConfigError if there is no ``manpath``,
+    it does not answer in time, or it fails."""
     program = shutil.which("manpath")
     if program is None:
         raise ConfigError("`manpath` is not installed, so it is unknown where `man` looks for pages")
-    result = subprocess.run([program], capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run([program], capture_output=True, text=True, check=False, timeout=MANPATH_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise ConfigError(f"`manpath` did not answer within {MANPATH_TIMEOUT} s") from exc
+    if result.returncode != 0:
+        raise ConfigError(f"`manpath` failed (exit status {result.returncode}), so the search path is unknown")
     return [Path(entry) for entry in result.stdout.strip().split(":") if entry]
 
 
 def user_man_directory(environ: dict[str, str] | os._Environ[str], home: Path) -> Path:
-    """The per-user man directory: ``$XDG_DATA_HOME/man``, else ``~/.local/share/man``."""
+    """The per-user man directory: ``$XDG_DATA_HOME/man``, else ``~/.local/share/man``.
+
+    As the XDG Base Directory specification says, a ``XDG_DATA_HOME`` that is not an absolute path is ignored.
+    """
     data = environ.get("XDG_DATA_HOME")
-    return (Path(data) if data else home / ".local" / "share") / "man"
+    base = Path(data) if data and Path(data).is_absolute() else home / ".local" / "share"
+    return base / "man"
+
+
+def _same_directory(path: Path, wanted: Path) -> bool:
+    """Whether two paths name one directory: trailing slashes and symbolic links do not make a difference."""
+    return path.resolve() == wanted.resolve()
 
 
 def install_page(
@@ -71,11 +89,11 @@ def _system_directory(search: list[Path]) -> Path:
 
 def _user_directory(search_path: SearchPath, environ: dict[str, str] | os._Environ[str], home: Path) -> Path:
     wanted = user_man_directory(environ, home)
-    if any(path == wanted for path in search_path()):
+    if any(_same_directory(path, wanted) for path in search_path()):
         return wanted
     created = not (wanted / "man1").exists()
     (wanted / "man1").mkdir(parents=True, exist_ok=True)
-    if any(path == wanted for path in search_path()):  # `man` only lists directories that exist
+    if any(_same_directory(path, wanted) for path in search_path()):  # `man` only lists directories that exist
         return wanted
     if created:
         (wanted / "man1").rmdir()

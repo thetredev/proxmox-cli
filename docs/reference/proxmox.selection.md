@@ -163,6 +163,16 @@ def restore(wanted: Mapping[str, Any], current: Mapping[str, Any], left_out: lis
 
 ## Internal
 
+### `_starts_quoted`
+
+```python
+def _starts_quoted(text: str, index: int) -> bool
+```
+
+Whether the quote at `index` opens a quoted part: only where a value or a label starts (after `=`,
+`[`, `,` or at the start). Inside a word, such as `it's` in a description or a mount point label
+`/srv/it's`, a quote is an ordinary character.
+
 ### `_split`
 
 ```python

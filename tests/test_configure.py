@@ -3,6 +3,7 @@ import socket
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -632,9 +633,9 @@ PVE_DATA = [
     DATA_FLAG,
     "pve_vmid=100",
     DATA_FLAG,
-    "pve_node=pve",
+    'pve_node="pve"',
     DATA_FLAG,
-    "pve_hostname=alma",
+    'pve_hostname="alma"',
 ]
 
 
@@ -655,7 +656,7 @@ def test_argv_with_the_user_inventory(infra):
         "deploy.py",
         *PVE_DATA,
         DATA_FLAG,
-        "pve_address=",
+        'pve_address=""',
     ]
     assert not any(arg.startswith("ssh_") for arg in argv)
 
@@ -677,15 +678,15 @@ def test_argv_with_the_generated_inventory(infra):
         "deploy.py",
         *PVE_DATA,
         DATA_FLAG,
-        "pve_address=fd00::10",
+        'pve_address="fd00::10"',
         DATA_FLAG,
-        "ssh_hostname=fd00::10",
+        'ssh_hostname="fd00::10"',
         DATA_FLAG,
-        "ssh_user=admin",
+        'ssh_user="admin"',
         DATA_FLAG,
         "ssh_port=2222",
         DATA_FLAG,
-        "ssh_strict_host_key_checking=yes",  # the host key of the CT must be known already
+        'ssh_strict_host_key_checking="yes"',  # the host key of the CT must be known already
         DATA_FLAG,
         "ssh_look_for_keys=false",  # only the agent offers keys
         "--dry",
@@ -720,8 +721,8 @@ def test_a_new_host_key_of_the_ct_is_accepted_only_when_asked_for(infra):
         )
         return next(item for item in argv if item.startswith("ssh_strict_host_key_checking="))
 
-    assert strict() == "ssh_strict_host_key_checking=yes"
-    assert strict(accept_new_host_key=True) == "ssh_strict_host_key_checking=accept-new"
+    assert strict() == 'ssh_strict_host_key_checking="yes"'
+    assert strict(accept_new_host_key=True) == 'ssh_strict_host_key_checking="accept-new"'
 
 
 def test_a_pct_login_is_strict_whatever_the_host_key_option_says(infra):
@@ -735,7 +736,7 @@ def test_a_pct_login_is_strict_whatever_the_host_key_option_says(infra):
         extra=[],
         accept_new_host_key=True,
     )
-    assert "ssh_strict_host_key_checking=yes" in argv
+    assert 'ssh_strict_host_key_checking="yes"' in argv
 
 
 def test_argv_uses_ct_id_for_unusable_hostnames(infra):
@@ -749,7 +750,7 @@ def test_argv_uses_ct_id_for_unusable_hostnames(infra):
         extra=[],
     )
     assert argv[3] == "ct-100"
-    assert "pve_hostname=a@b" in argv
+    assert 'pve_hostname="a@b"' in argv
 
 
 def test_the_generated_inventory_needs_an_address(infra):
@@ -865,7 +866,7 @@ def test_configure_runs_pyinfra_with_the_generated_inventory(infra, monkeypatch)
     assert status == 3
     ((argv, cwd, env),) = runner.calls
     assert argv[3:5] == ["alma", "deploy.py"]
-    assert "ssh_hostname=192.168.0.10" in argv
+    assert 'ssh_hostname="192.168.0.10"' in argv
     assert argv[-1] == "--dry"
     assert cwd == infra.resolve()
     assert env["KEEP_ME"] == "1"
@@ -897,7 +898,7 @@ def test_configure_with_the_user_inventory(infra):
 
     argv = runner.calls[0][0]
     assert argv[3] == "inventories/host.py"
-    assert "pve_address=" in argv
+    assert 'pve_address=""' in argv
     assert not any(arg.startswith("ssh_") for arg in argv)
     assert messages[-1] == "Configuring CT 100 - alma on node pve via inventories/host.py"
 
@@ -905,7 +906,7 @@ def test_configure_with_the_user_inventory(infra):
 def test_configure_with_an_explicit_address(infra):
     runner = Runner()
     run_configure(infra, FakeApi(online_responses()), runner=runner, address="ct.example.org")
-    assert "ssh_hostname=ct.example.org" in runner.calls[0][0]
+    assert 'ssh_hostname="ct.example.org"' in runner.calls[0][0]
 
 
 @pytest.mark.parametrize("variant", ["address", "user inventory", "generated"])
@@ -940,7 +941,7 @@ def test_configure_takes_the_address_from_the_wait(infra):
     run_configure(infra, api, runner=runner)
 
     assert [path for _, path, _ in api.requests].count(INTERFACES) == 2  # two polls, no more
-    assert "ssh_hostname=192.168.0.10" in runner.calls[0][0]
+    assert 'ssh_hostname="192.168.0.10"' in runner.calls[0][0]
 
 
 def test_configure_without_a_network_needs_an_address(infra):
@@ -1030,8 +1031,12 @@ def _pyinfra_available() -> bool:
 
 
 @pytest.mark.skipif(not _pyinfra_available(), reason="pyinfra is not installed")
-def test_the_real_pyinfra_receives_the_data(infra, tmp_path):
-    """Guards the --data / cwd / inventory-path contract against pyinfra upgrades."""
+@pytest.mark.parametrize("name", ["alma", "123", "true"])
+def test_the_real_pyinfra_receives_the_data(infra, tmp_path, name):
+    """Guards the --data / cwd / inventory-path contract against pyinfra upgrades.
+
+    U5: a hostname that looks like a number or a boolean still arrives as text.
+    """
     out = tmp_path / "out.txt"
     (infra / DEPLOY_FILE).write_text(
         "from pyinfra import host\n"
@@ -1044,7 +1049,7 @@ def test_the_real_pyinfra_receives_the_data(infra, tmp_path):
     write_inventory(infra, 'hosts = ["@local"]\n')
     argv = build_argv(
         infra=infra,
-        target=Target(ALMA, None),
+        target=Target(replace(ALMA, name=name), None),
         user_inventory=True,
         ssh_user="root",
         ssh_port=22,
@@ -1054,8 +1059,23 @@ def test_the_real_pyinfra_receives_the_data(infra, tmp_path):
     status = run_pyinfra(argv, infra, clean_env(os.environ))
 
     assert status == 0
-    # pyinfra parses --data values: the ID arrives as an int, the rest as strings
-    assert out.read_text(encoding="utf-8") == "[100, 'pve', 'alma', '']"
+    # pyinfra parses --data values: the ID arrives as an int, the names as strings, even "123" and "true"
+    assert out.read_text(encoding="utf-8") == f"[100, 'pve', {name!r}, '']"
+
+
+def test_a_hostname_that_looks_like_a_number_or_a_boolean_is_passed_as_text(infra):
+    argv = build_argv(
+        infra=infra,
+        target=Target(replace(ALMA, name="true"), "192.168.0.10"),
+        user_inventory=False,
+        ssh_user="root",
+        ssh_port=22,
+        extra=[],
+    )
+
+    assert 'pve_hostname="true"' in argv  # JSON-encoded: pyinfra reads it as the string
+    assert "pve_vmid=100" in argv  # the ID stays a number
+    assert "ssh_look_for_keys=false" in argv  # pyinfra's JSON false, on purpose
 
 
 # --- SSH or pct exec (phase 2) ----------------------------------------------------------
@@ -1265,15 +1285,15 @@ def test_argv_with_pct_exec(infra):
         "deploy.py",
         *PVE_DATA,
         DATA_FLAG,
-        "pve_address=",
+        'pve_address=""',
         DATA_FLAG,
-        "ssh_hostname=pve.example.invalid",
+        'ssh_hostname="pve.example.invalid"',
         DATA_FLAG,
-        "ssh_user=root",
+        'ssh_user="root"',
         DATA_FLAG,
         "ssh_port=2200",
         DATA_FLAG,
-        "ssh_strict_host_key_checking=yes",
+        'ssh_strict_host_key_checking="yes"',
         DATA_FLAG,
         "ssh_look_for_keys=false",
         "--dry",
@@ -1308,8 +1328,8 @@ def test_configure_falls_back_to_pct_exec(infra):
     assert status == 0
     argv = runner.calls[0][0]
     assert argv[3] == "@pve_lxc/pve/100"
-    assert "ssh_hostname=pve.example.invalid" in argv
-    assert "pve_address=" in argv
+    assert 'ssh_hostname="pve.example.invalid"' in argv
+    assert 'pve_address=""' in argv
     assert messages[1:] == [
         "No SSH server answers in CT 100 - alma; falling back to pct exec",
         "Configuring CT 100 - alma on node pve via pct exec through root@pve.example.invalid:22",
@@ -1582,7 +1602,7 @@ def test_configure_connects_to_the_second_interface_if_the_first_has_no_sshd(inf
 
     assert probed == ["192.168.0.10", "fd00::10"]
     argv = runner.calls[0][0]
-    assert "ssh_hostname=fd00::10" in argv and "pve_address=fd00::10" in argv
+    assert 'ssh_hostname="fd00::10"' in argv and 'pve_address="fd00::10"' in argv
 
 
 def test_an_explicit_address_is_the_only_one_tried(infra):

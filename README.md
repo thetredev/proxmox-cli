@@ -567,6 +567,8 @@ proxmox ct apply <diff file> --hcl network.eth0.bridge,network.eth0.ip6      # t
 # assigned option is also a selector: only the picked parts are applied, and the other changes are listed as
 # not applied. Values are typed by the option: text (quotes around it are removed), true/false, whole numbers,
 # numbers, lists and maps (JSON; a bare value for a list is a list of one). A value with a comma is quoted.
+# A quote starts a quoted part only where a value or a label starts (after `=`, `[` or `,`); an apostrophe inside a
+# word is an ordinary character, so `description=it's fine` and `mount_point[/srv/it's].size` work as they are.
 proxmox ct apply <diff file> --hcl hostname=web,network.net0.bridge='testbridge'
 proxmox ct apply <diff file> --hcl "description='lab, e2e'"
 proxmox ct apply <diff file> --hcl 'tags=["e2e","lab"]',memory.dedicated=1024
@@ -1171,9 +1173,10 @@ deploy can use:
 | `host.data.pve_hostname` | the CT's hostname on the cluster |
 | `host.data.pve_address` | the address connected to; empty with your own inventory or `pct exec` |
 
-pyinfra parses `--data` values itself: numbers become `int` (so `pve_vmid` is an `int`), `true` /
-`false` become `bool`, valid JSON becomes its value, and everything else stays a string. Use
-`str(...)` if you need a string.
+The names, node, address and SSH values are always strings, even a CT named `123` or `true`: the tool passes
+them JSON-encoded, because pyinfra parses `--data` values itself (numbers become `int`, so `pve_vmid` is an `int`;
+`true` / `false` become `bool`). Values you pass with your own `--data` are parsed that way: use `str(...)` in
+the deploy if you need a string from one of those.
 
 ### Passing flags to pyinfra
 

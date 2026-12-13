@@ -400,6 +400,11 @@ def make_plan(
 
 def run_plan(args: argparse.Namespace, reporter: Reporter) -> int:
     """``proxmox ct plan``: compare the file with the node; print the diff or store it as a diff file."""
+    if args.output == STDIO and sys.stdout.isatty():
+        raise PlanError(
+            "not writing a diff file to a terminal: it is binary and would print on the screen. "
+            "Redirect it to a file or a pipe, for example `--output plan.bin` or `--output - | ...`"
+        )
     plan, _node = make_plan(
         args.config_file,
         confirm=confirmer(_assume_yes(args)),
@@ -421,7 +426,8 @@ def run_plan(args: argparse.Namespace, reporter: Reporter) -> int:
         sys.stdout.buffer.flush()
     else:
         write_plan(plan, args.output, key)
-    reporter(f"{headline(plan)}\n{summary(plan)}\nPlan saved to {args.output}")
+    where = "Plan written to standard output" if args.output == STDIO else f"Plan saved to {args.output}"
+    reporter(f"{headline(plan)}\n{summary(plan)}\n{where}")
     return 0
 
 
@@ -432,6 +438,11 @@ def read_diff_file(path: Path, *, trust: bool, kind: str = KIND_CT) -> Plan:
     """
     key = load_key()
     if path == STDIO:
+        if sys.stdin.isatty():
+            raise PlanError(
+                "not reading a diff file from a terminal: it is binary. Redirect it to the command, "
+                "for example `ct apply - < plan.bin`"
+            )
         return read_plan_stream(sys.stdin.buffer, key, trust=trust, kind=kind)
     return read_plan(path, key, trust=trust, kind=kind)
 

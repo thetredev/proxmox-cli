@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from hcl_helpers import FULL_CT
+from hcl_helpers import FULL_CT, parse
 from proxmox.config import ConfigError
 from proxmox.ct import load_ct_config
 from samples import ALMALINUX_SAMPLE, MINIMAL_CT, SAMPLE_CT
@@ -429,3 +429,11 @@ def test_the_scripts_of_the_bootstrap_may_get_a_timeout(isolated_cwd):
 def test_every_option_of_the_internet_block_is_optional(isolated_cwd):
     path = write_file(isolated_cwd, "b.hcl", 'hostname = "x"\nbootstrap {\n  internet {\n    check = false\n  }\n}\n')
     assert load_ct_config(path)["bootstrap"] == [{"internet": [{"check": False}]}]
+
+
+def test_dollar_braces_are_kept_as_written_not_unescaped():
+    # U5: python-hcl2 keeps `${` and `$${` literally, while the HCL2 specification reads `$${` as an escape. A file
+    # that escapes as the specification says would send `$${bar}` to Proxmox; this tool takes the text as it is.
+    config = parse('description = "cost ${foo} and $${bar}"\n')
+
+    assert config["description"] == "cost ${foo} and $${bar}"

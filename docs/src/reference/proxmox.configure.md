@@ -30,6 +30,7 @@ gevent on import, which would affect proxmoxer, requests and paramiko in this pr
 - `Runner`
 - `Progress`
 - `LOOK_FOR_KEYS`
+- `TEXT_DATA`
 
 ## Public
 

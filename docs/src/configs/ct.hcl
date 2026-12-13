@@ -660,6 +660,8 @@ network "net0" {
 ##            script where the shell needs it ("{{ NAME }}"). A placeholder without a variable is an
 ##            error (also in `ct validate`); `\{{ NAME }}` stays the literal text `{{ NAME }}`. The
 ##            plan lists the names only (the SHA-256 of a script is the one of the script as written).
+##            Text in a value is read as written: this parser does not unescape `$${` as the HCL2 specification
+##            does, so `$${NAME}` and `${NAME}` reach a script (and Proxmox) as typed. Write what you mean.
 ##            An operator after the name reads the value in one of YAML's multiline styles
 ##            (https://yaml-multiline.info): `{{ NAME | }}` literal block (line breaks stay),
 ##            `{{ NAME > }}` folded block (a line break becomes a space, a blank line a line break; lines

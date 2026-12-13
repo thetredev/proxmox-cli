@@ -19,6 +19,7 @@ is made if `man` then searches it); if `man` searches none, root has to install 
 - `STANDARD_NAME`
 - `STANDARD_SECTION`
 - `SearchPath`
+- `MANPATH_TIMEOUT`
 
 ## Public
 
@@ -28,7 +29,8 @@ is made if `man` then searches it); if `man` searches none, root has to install 
 def man_search_path() -> list[Path]
 ```
 
-The directories `man` searches for pages (`manpath`); ConfigError if there is no `manpath`.
+The directories `man` searches for pages (`manpath`); ConfigError if there is no `manpath`,
+it does not answer in time, or it fails.
 
 ### `user_man_directory`
 
@@ -37,6 +39,8 @@ def user_man_directory(environ: dict[str, str] | os._Environ[str], home: Path) -
 ```
 
 The per-user man directory: `$XDG_DATA_HOME/man`, else `~/.local/share/man`.
+
+As the XDG Base Directory specification says, a `XDG_DATA_HOME` that is not an absolute path is ignored.
 
 ### `install_page`
 
@@ -70,6 +74,14 @@ def install_pages(sources: list[Path], path: Path | None=None, *, search_path: S
 Install every page of `sources`: where `man` finds them, or, with `path`, where it says.
 
 ## Internal
+
+### `_same_directory`
+
+```python
+def _same_directory(path: Path, wanted: Path) -> bool
+```
+
+Whether two paths name one directory: trailing slashes and symbolic links do not make a difference.
 
 ### `_system_directory`
 

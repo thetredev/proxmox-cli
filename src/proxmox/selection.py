@@ -73,6 +73,13 @@ _INT = re.compile(r"-?[0-9]+")
 _FLOAT = re.compile(r"-?[0-9]+\.[0-9]+")
 
 
+def _starts_quoted(text: str, index: int) -> bool:
+    """Whether the quote at ``index`` opens a quoted part: only where a value or a label starts (after ``=``,
+    ``[``, ``,`` or at the start). Inside a word, such as ``it's`` in a description or a mount point label
+    ``/srv/it's``, a quote is an ordinary character."""
+    return index == 0 or text[index - 1] in "=[,"
+
+
 def _split(text: str, separator: str) -> list[str]:
     """Split at ``separator`` outside brackets and outside quotes (a quoted value may hold commas)."""
     parts, depth, start, quote = [], 0, 0, None
@@ -80,7 +87,7 @@ def _split(text: str, separator: str) -> list[str]:
         if quote is not None:
             if char == quote:
                 quote = None
-        elif char in "'\"":
+        elif char in "'\"" and _starts_quoted(text, index):
             quote = char
         elif char in _OPENERS:
             depth += 1

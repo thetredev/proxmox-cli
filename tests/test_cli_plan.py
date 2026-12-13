@@ -452,7 +452,7 @@ def test_a_plan_from_standard_input_is_verified_too(pve, tmp_path, capsys, monke
     data[-3] ^= 1  # changed after it was stored: the checksum is fixed, the signature cannot be
     payload = bytes(data[8 + 2 + 64 :])
     data[10:42] = hashlib.sha256(payload).digest()
-    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(bytes(data))))
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(bytes(data)), isatty=lambda: False))
     api = pve(drifted_responses())
 
     assert cli.main(["ct", "apply", "-"]) == 1
@@ -912,7 +912,27 @@ def test_store_dash_writes_the_plan_to_standard_output(pve, capsysbinary):
     captured = capsysbinary.readouterr()
     plan = loads(captured.out, load_key())  # stdout is the plan and nothing else
     assert plan.action == ACTION_UPDATE and len(plan.steps) == 6
-    assert b"Plan saved to -" in captured.err and b"11 change(s)" in captured.err
+    assert b"Plan written to standard output" in captured.err and b"11 change(s)" in captured.err
+
+
+def test_store_dash_refuses_a_terminal_before_reading_the_node(pve, capsysbinary, monkeypatch):
+    pve(drifted_responses())
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+
+    assert cli.main(["ct", "plan", CONFIG, "--yes", "--output", "-"]) == 1
+
+    captured = capsysbinary.readouterr()
+    assert captured.out == b""  # no binary on the screen
+    assert b"not writing a diff file to a terminal" in captured.err and b"--output plan.bin" in captured.err
+
+
+def test_apply_dash_refuses_a_terminal_on_standard_input(pve, capsys, monkeypatch):
+    pve(alma_responses())
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+
+    assert cli.main(["ct", "apply", "-"]) == 1
+
+    assert "not reading a diff file from a terminal" in capsys.readouterr().err
 
 
 def test_a_plan_that_cannot_be_stored_is_shown_on_standard_error(pve, capsysbinary):
@@ -933,7 +953,7 @@ def test_apply_dash_reads_the_plan_from_standard_input(pve, tmp_path, monkeypatc
     cli.main(["ct", "plan", CONFIG, "--yes", "--output", str(path)])
     responses = drifted_responses()
     api = pve(responses, **converging(responses, alma_responses))
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(path.read_bytes())))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(path.read_bytes()), isatty=lambda: False))
     capsys.readouterr()
 
     assert cli.main(["ct", "apply", "-"]) == 0
@@ -944,7 +964,7 @@ def test_apply_dash_reads_the_plan_from_standard_input(pve, tmp_path, monkeypatc
 
 def test_apply_dash_rejects_input_that_is_not_a_plan(pve, monkeypatch, capsys):
     pve(alma_responses())
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"hello")))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"hello"), isatty=lambda: False))
 
     assert cli.main(["ct", "apply", "-"]) == 1
 
@@ -1736,7 +1756,7 @@ def test_diff_prints_what_plan_printed(pve, tmp_path, capsys):
 def test_diff_reads_standard_input(pve, tmp_path, capsys, monkeypatch):
     path = stored_plan(pve, tmp_path)
     capsys.readouterr()
-    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(path.read_bytes())))
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(path.read_bytes()), isatty=lambda: False))
 
     assert cli.main(["ct", "diff", "-"]) == 0
 

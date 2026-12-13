@@ -7,6 +7,7 @@ gevent on import, which would affect proxmoxer, requests and paramiko in this pr
 """
 
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -631,6 +632,12 @@ def inventory_name(guest: Guest) -> str:
 # the CT or the node; the SSH agent still is (`ssh_allow_agent`, pyinfra's default)
 LOOK_FOR_KEYS = ("ssh_look_for_keys", "false")
 
+# Values that are text. pyinfra reads every `--data` value as JSON when it can (a hostname such as `123` or `true`
+# would arrive as a number or a boolean), so these are passed JSON-encoded: they arrive as the same text.
+TEXT_DATA = frozenset(
+    {"pve_node", "pve_hostname", "pve_address", "ssh_hostname", "ssh_user", "ssh_strict_host_key_checking"}
+)
+
 
 def build_argv(
     *,
@@ -681,7 +688,7 @@ def build_argv(
         ]
     argv = [sys.executable, "-m", "pyinfra", inventory, DEPLOY_FILE]
     for key, value in data:
-        argv += [DATA_FLAG, f"{key}={value}"]
+        argv += [DATA_FLAG, f"{key}={json.dumps(value) if key in TEXT_DATA else value}"]
     return [*argv, *extra]
 
 
