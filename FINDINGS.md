@@ -620,7 +620,7 @@ Host: 16 CPUs, 31 GB RAM, rootless podman, lab image on local disk. One run per 
 - Tests that only plan and apply configuration (API calls, no guest boot) slow down only 1.7x-2.1x (`every_layer_of_a_ct_can_be_picked` 37.0 s -> 62.7 s, `atomic_snapshots_each_step...` 29.2 s -> 61.3 s). So the tool's own API work is not what the emulation slows down; booting guests is.
 - With KVM the slowest test takes 37 s; the 8 slowest tests (all in `test_lab_hcl_parts`, `test_lab_snapshots`, `test_lab_command_paths`) are about 40% of the summed call time.
 - Teardown (destroying CTs, shutting down the guest) is a sizeable share: in the KVM top 40, teardown phases add 76 s against 398 s of call time (setup 14 s); in software mode single teardowns reach 25 s.
-- Nothing failed in either mode. The e2e-only run left no changes in the working tree (`git status` shows only `PLAN_OPTIMIZE.md`).
+- Nothing failed in either mode. The e2e-only run left no changes in the working tree (`git status` shows only `FINDINGS.md`).
 
 **Unit side**
 
@@ -803,5 +803,5 @@ Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an inte
 
 ## Summary of the analysis
 
-All areas of `PLAN_OPTIMIZE.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; none of the fixes is started. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
+All areas of `FINDINGS.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; none of the fixes is started. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
 Suggested order: (1) H1 and M1/M2 together (what a config file may do and how big it may be); (2) the T1 tests, then security finding 1 together with D1; (3) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts), and U1/U2 (which host the SSH paths really reach); (4) the dependency and documentation items, with U3-U5; (5) performance items P1-P3 once real task durations are collected.
