@@ -349,5 +349,65 @@ Result: 19 of 20 mutants were killed, by a test that names the behaviour (for ex
 - [ ] T5 re-check D5 after D1
 
 
+## Dependencies and supply chain pass (done)
+
+Reviewed: `pyproject.toml`, `uv.lock` (read with `tomllib`; `uv lock --check --offline` passes), the installed metadata of the main packages, the imports in `src/` and `tests/`, `.gitlab-ci.yml`, `docker/Dockerfile`, `versioning.py`, and the build output: I built the sdist and the wheel offline into temporary directories (removed afterwards) and listed their contents. Nothing was installed, published or sent anywhere.
+Not done: a vulnerability audit. `uv audit` / `pip-audit` send the package list to an external service, so I left that for you to decide (see DP6).
+
+Facts:
+- Runtime: 8 direct dependencies (`lark`, `msgpack`, `paramiko`, `proxmoxer`, `pyinfra`, `python-dotenv`, `python-hcl2`, `requests`), 55 packages in the runtime tree, 79 in the lock with the dev and docs groups. All come from the PyPI registry; every wheel and sdist has a hash; CI installs with `uv sync --locked`.
+- Every lower bound equals the locked version (for example `paramiko>=5.1.0` locked at 5.1.0), and none of the runtime dependencies has an upper bound.
+- `proxmoxer` 2.3.0 declares no dependencies of its own, so the direct `requests` and `paramiko` entries are needed and correct; `pyinfra` 3.11.3 caps `paramiko<6`.
+- All 8 direct dependencies are really imported (`lark.exceptions`, `dotenv.dotenv_values`, `hcl2`, ...); none is unused.
+
+### DP1. A local build ships files that are not in git (medium)
+- `uv build` on this working tree produced an sdist of 501 files that includes `.claude/settings.local.json`, `.claude/scheduled_tasks.lock` and 148 files of `.cache/` (untracked and not ignored by the root `.gitignore`; hatchling reads only that one), plus the internal documents `AGENTS.md`, `PLAN_*.md` (including this analysis), the tests, `docker/`, `.gitlab-ci.yml` and `docs/`. I did not open `settings.local.json`; AGENTS.md says it must never be committed.
+- A CI build starts from a clean checkout, so the exposure is a build on a developer machine, and the publish job that the CI file lists as a TODO. The wheel is clean (64 files: the package and the three manual pages).
+- Fix: an explicit `[tool.hatch.build.targets.sdist] include = [...]` (source, `README.md`, `LICENSE`, `pyproject.toml`, `versioning.py`, and the tests if wanted) instead of "everything not ignored"; publish only from CI.
+
+### DP2. No upper bounds on the packages this tool is built against (medium-low)
+- `pip install proxmox-cli` ignores `uv.lock` and takes the newest `proxmoxer`, `pyinfra`, `paramiko` and `python-hcl2`. This code depends on details of all four: a subclass of proxmoxer's `SshParamikoSession`, pyinfra's `BaseConnector` / `connectors.util`, and the `python-hcl2` parser's heredoc escaping (AGENTS.md documents it).
+- Because the floors equal the locked versions, no older release is tested either.
+- Fix: caps at the next major (`proxmoxer<3`, `pyinfra<4`, `paramiko<6`, `python-hcl2<9`); a CI job with `uv sync --resolution lowest-direct` and a scheduled job that upgrades the lock and runs the suite, so a break shows up before a user hits it.
+
+### DP3. The unit tests cannot see a break in the libraries' internals (medium-low)
+- The code uses `api._store["session"]` (`pve.py`: fingerprint pinning), `SshParamikoSession._connect` / `ssh_client` (`ssh_session.py`) and pyinfra's connector classes. `tests/conftest.py` fakes `_store` itself, so an upgrade that renames it passes every unit test and silently drops certificate pinning (see security finding 5).
+- Fix: a unit test per internal that checks the real class (introspection only, no network): the attribute or method exists with the expected shape. It fails at upgrade time, in CI, instead of in the lab or in production.
+
+### DP4. The build requirements are unpinned (low-medium)
+- `build-system.requires = ["hatchling", "hatch-vcs"]` has no bounds, and `versioning.py` imports `setuptools_scm` directly (it comes in through `hatch-vcs`; the dev group's `setuptools-scm>=10.3.4` does not apply to an isolated build). A new `setuptools-scm` or `hatchling` major can break every build without any change in this repository.
+- Fix: list `setuptools-scm` explicitly and bound all three (for example `setuptools-scm>=10,<11`).
+- Checked and fine: a wheel builds from the sdist in a directory without git (setuptools-scm falls back to `PKG-INFO`), so the version survives a source install.
+
+### DP5. Python 3.15 only (informational, with a cost)
+- `requires-python >=3.15`, 18 `lazy import` lines (PEP 810 syntax). Every tool that reads the source needs a 3.15 parser: the `ast` module of Python 3.14 raises `SyntaxError` on these files (I hit this while measuring duplication). That matters for code scanners, mutation tools and documentation generators.
+- Users need a 3.15 interpreter (uv can fetch one). AGENTS.md pins `cpython-3.15.2`; the CI images are `python3.15`.
+- Nothing to fix; add a line to the README install section and check each new tool for 3.15 support before adopting it.
+
+### DP6. No automated dependency, vulnerability or image hygiene (low-medium)
+- `.gitlab-ci.yml` has no audit, renovate or dependabot step (no match for audit / renovate / sbom / outdated), no scheduled upgrade job, and no build, publish or install-from-package job (listed as TODOs in the file).
+- Images are tags, not digests: `astral/uv:python3.15-alpine3.23`, `alpine:3.25`; `apk add` is unpinned, and the e2e Dockerfile builds on the same floating tag.
+- Fix: a scheduled pipeline that runs `uv audit` (or `pip-audit`) against `uv.lock` and a lock upgrade with the suite; a renovate-style bot for `uv.lock` and the image tags; pin the images by digest when a release job exists. Decide first whether sending the package list to the audit service is acceptable for this project.
+
+### DP7. Smaller items (low)
+- Test and docs tools are loose (`pytest`, `pytest-cov` without bounds; `zensical>=0.0.34` is a 0.x project). The lock holds them, so only a lock upgrade moves them; keep upgrades deliberate, as is done for `ty==1.2.0`.
+- `python-dotenv` is used for one call (`dotenv_values`); the 8 packages are all small, but `pyinfra` brings the largest tree (gevent, greenlet, cryptography, pydantic, rich, ...). The lazy imports keep that out of the offline commands, which is the right trade.
+
+### What held up
+- Lock file complete and consistent with `pyproject.toml`; hashes present; all packages from the registry; `uv sync --locked` in CI.
+- The lazy-import invariant is applied everywhere (18 lines); network libraries load only when a command needs them.
+- The wheel is minimal and clean; the version works from git and from an sdist.
+- Direct dependencies are declared and used, with no reliance on transitive imports except `setuptools_scm` (DP4).
+
+### Fix checklist (not started)
+- [ ] DP1 explicit sdist include list
+- [ ] DP2 upper bounds, lowest-direct CI job
+- [ ] DP3 introspection tests for the internals in use
+- [ ] DP4 pin and list the build requirements
+- [ ] DP5 README note (3.15)
+- [ ] DP6 audit / bot / digests (after a decision on the audit service)
+- [ ] DP7 keep tool upgrades deliberate
+
+
 ## Still to analyse
-Dependencies, plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+Plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
