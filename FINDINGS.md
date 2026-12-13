@@ -200,12 +200,12 @@ Everything below is from reading; nothing was run. There is no lock of this tool
 ### Fix checklist (not started)
 - [~] K1 see C1 (fixed by C1: the fresh digest is checked against the one the run expects, and firewall writes carry their own digests)
 - [x] K2 wait and retry on guest locks: `tasks.run_task` waits for a guest's `lock` to go (`_wait_for_unlock`, up to `Timing.lock_timeout` = 600 s, the holder named in the timeout message) and makes the call again, up to `MAX_LOCK_RETRIES` = 3 times. It covers every call that goes through `run_task` (apply steps, snapshots, power, destroy). Only a refusal that names a lock on a guest's own path is repeated, because Proxmox refuses it before it does anything.
-- [ ] K3 refuse raw writes while `lock:` is set
-- [ ] K4 rollback prompt shows description and age
-- [ ] K5 re-read the disk list before `DELETE`
+- [x] K3 refuse raw writes while `lock:` is set: the write script checks the main section (not the `[snapshot]` / `[pve:pending]` sections) for a `lock:` line after taking the flock, and exits 5 with "the CT is locked (<value>) by Proxmox; nothing was written" (`ssh.EXIT_LOCKED`). Tests run the script for real (`tests/test_ssh.py`).
+- [x] K4 rollback prompt shows description and age: the question shows `"<description>", <age>` (`snapshot.snapshot_detail`); a snapshot less than a minute old says that another run may still use it; a guest with a `lock:` line is refused before the question. The default snapshot is still the newest one (not changed).
+- [x] K5 re-read the disk list before `DELETE`: after the confirmation and any stop, `run_destroy` reads the config again and stops with "the disks of … changed after they were shown; nothing was destroyed" if the referenced disks differ (`tests/test_cli_vm.py`).
 - [x] K6 atomic key creation (security item 5: written to a temporary file and linked into place)
-- [ ] K7 snapshot name uniqueness
-- [ ] K8 decide whether a per-guest lock is wanted
+- [x] K7 snapshot name uniqueness: the stamp is UTC and each run adds a random 3-byte suffix (`proxmox-YYYYmmdd-HHMMSS-<6 hex>-<n>`, 8 + 15 + 7 + 3 characters at most, within Proxmox's 40). Two runs in the same second therefore cannot pick the same name. Tests pin the suffix (`FIRST_RUN`).
+- [x] K8 decided: no per-guest lock for now. K1 and K2 are fixed (the digest check and the lock wait), and K3 now refuses a raw write while Proxmox holds a lock. What remains is two `ct configure` runs against one CT (pyinfra takes no lock) and two applies whose plans are both still valid. The README's "Run one change per guest at a time" says so. Revisit if CI is expected to run two configures on one CT in parallel: then a per-guest `flock` on the node, taken by the SSH path, is the cheapest option.
 
 
 ## CT / VM duplication pass (done)
@@ -819,9 +819,8 @@ Run offline, nothing kept: `ct validate` on three small files in `/tmp` (an inte
 
 All areas of `FINDINGS.md` are now analysed, and a follow-up pass (U1-U5) covered the modules that no area had reviewed. Every finding has a fix checklist; the items still open are listed below. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
 Remaining work, in a suggested order (`[~]` and `[x]` count as fixed):
-1. Concurrency and rollback safety: K3 (refuse raw writes while `lock:` is set), K5 (re-read the disk list before `DELETE`), K7 (snapshot name uniqueness per run), K4 (rollback prompt shows description and age), and the K8 decision (a per-guest lock: yours to decide).
-2. Reliability: R1 (an API timeout setting; retry GETs; wording for writes), R4 (`OSError` to `ConfigError`, and a catch-all in `main`), R5 (exclusive creation, atomic scaffold, temp-file cleanup in `write_plan`), R6 (SSH keepalive and dead-transport detection), R7 (smaller items, `BrokenPipeError`).
-3. HCL and plan files: H3 (upper bounds, `PlanFileError` for `dumps` errors), H4 (duplicate attributes), H5 (`RecursionError` to `ConfigError`), H6 (README warning for bootstrap variables), and PF1-PF7 (golden diff file, canonical-form version, payload version check, format-mismatch wording, portable config path for the second round, age limit, written-down policy).
-4. Tests and duplication, after 1-3 (the tests should pin the new behaviour): T3 (write the new expectations before changing C1, R1, R2, R4), T4 (`match` and follow-up assertions; tighten loose table rows), T5 and D5 (review the VM tests rule by rule), D2 (table-driven model skeleton), D4 (capabilities on `GuestType`).
-5. Performance and developer experience: P4 (faster e2e teardown, shared CTs in the snapshot tests), P5 (a summary line of requests and time; collect the real task durations first), M4 (lower `MAX_PLAN_SIZE`, optional).
+1. Reliability: R1 (an API timeout setting; retry GETs; wording for writes), R4 (`OSError` to `ConfigError`, and a catch-all in `main`), R5 (exclusive creation, atomic scaffold, temp-file cleanup in `write_plan`), R6 (SSH keepalive and dead-transport detection), R7 (smaller items, `BrokenPipeError`).
+2. HCL and plan files: H3 (upper bounds, `PlanFileError` for `dumps` errors), H4 (duplicate attributes), H5 (`RecursionError` to `ConfigError`), H6 (README warning for bootstrap variables), and PF1-PF7 (golden diff file, canonical-form version, payload version check, format-mismatch wording, portable config path for the second round, age limit, written-down policy).
+3. Tests and duplication, after 1-2 (the tests should pin the new behaviour): T3 (write the new expectations before changing C1, R1, R2, R4), T4 (`match` and follow-up assertions; tighten loose table rows), T5 and D5 (review the VM tests rule by rule), D2 (table-driven model skeleton), D4 (capabilities on `GuestType`).
+4. Performance and developer experience: P4 (faster e2e teardown, shared CTs in the snapshot tests), P5 (a summary line of requests and time; collect the real task durations first), M4 (lower `MAX_PLAN_SIZE`, optional).
 Dependency items that need your decision or CI changes are noted in their entries (DP2 CI jobs and DP6 are commented out in `.gitlab-ci.yml`, meant for the future).

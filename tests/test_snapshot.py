@@ -10,14 +10,23 @@ from proxmox import apply, cli, snapshot
 from proxmox.apply import ApplyError, apply_plan
 from proxmox.cli import commands
 from proxmox.plan_model import METHOD_DESTROY, Step
-from proxmox.snapshot import Attempt, SnapshotOptions, Snapshots, describe, guarded, snapshot_name
+from proxmox.snapshot import Attempt, SnapshotOptions, Snapshots, describe, guarded, snapshot_detail, snapshot_name
 from proxmox.tasks import Timing
 
 CT = "nodes/pve/lxc/100"
 SNAP = f"{CT}/snapshot"
+CT_CONFIG = f"{CT}/config"
 UPID = "UPID:pve:0001A2B3:00C0FFEE:6753A1B2:vzsnapshot:100:root@pam:"
 NO_SLEEP = Timing(sleep=lambda seconds: None)
+
+
+@pytest.fixture(autouse=True)
+def fixed_run_suffix(monkeypatch):
+    monkeypatch.setattr(snapshot.secrets, "token_hex", lambda nbytes: FIRST_RUN)
+
+
 NOON = 1_800_000_000.0  # any fixed time
+FIRST_RUN = "abcdef"  # the random part of a run's snapshot names (see the autouse fixture)
 
 
 def make(options=None, responses=None):
@@ -268,7 +277,7 @@ def test_guarded_without_snapshots_is_a_no_op():
         assert isinstance(attempt, Attempt) and attempt.name is None
 
 
-FIRST = f"proxmox-{time.strftime('%Y%m%d-%H%M%S', time.localtime(NOON))}-1"
+FIRST = f"proxmox-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(NOON))}-{FIRST_RUN}-1"
 
 
 def test_a_failed_removal_after_a_good_change_is_a_warning_and_the_snapshot_stays_named(caplog):
@@ -560,7 +569,9 @@ def test_ct_rollback_asks_and_can_be_declined(pve, monkeypatch, capsys):
     assert cli.main(["ct", "rollback", "100"]) == 1
 
     assert api.snapshot_writes == []
-    assert "Roll CT 100 - alma back to snapshot old? Everything since then is lost. [y/N]" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Roll CT 100 - alma back to snapshot old (" in err
+    assert "ago)? Everything since then is lost. [y/N]" in err  # the age is the snapshot's, not this test's
 
 
 def test_ct_rollback_asks_and_can_be_accepted(pve, monkeypatch):
@@ -733,3 +744,62 @@ def test_a_ct_power_command_on_such_a_storage_warns_and_goes_on(monkeypatch, pve
     assert "continues without snapshots, as if --snapshots off was given" in err
     assert api.snapshot_writes == []
     assert ("POST", f"{CT}/status/start", {}) in api.writes
+
+
+# --- rollback: the question shows the snapshot, and a locked guest is refused ------------
+
+
+@pytest.mark.parametrize(
+    ("seconds", "shown"),
+    [
+        (60, "1 minute ago"),
+        (150, "2 minutes ago"),
+        (3600, "1 hour ago"),
+        (7200, "2 hours ago"),
+        (86400, "1 day ago"),
+        (2 * 86400, "2 days ago"),
+    ],
+)
+def test_a_snapshot_detail_says_how_long_ago_it_was_made(seconds, shown):
+    entry = {"name": "old", "snaptime": NOON - seconds, "description": "proxmox-cli: before upgrade"}
+
+    assert snapshot_detail(entry, NOON) == f'"proxmox-cli: before upgrade", {shown}'
+
+
+def test_a_snapshot_detail_without_a_description_or_a_time():
+    assert snapshot_detail({"name": "old", "snaptime": NOON - 3600}, NOON) == "1 hour ago"
+    assert snapshot_detail({"name": "old", "description": "why"}, NOON) == '"why", made at an unknown time'
+
+
+def test_a_snapshot_detail_warns_about_one_made_less_than_a_minute_ago():
+    entry = {"name": "old", "snaptime": NOON - 30}
+
+    assert snapshot_detail(entry, NOON) == "made less than a minute ago: another run may still be using it"
+
+
+def test_ct_rollback_question_shows_the_description_and_the_age(pve, monkeypatch, capsys):
+    responses = alma_responses()
+    responses[SNAP] = [{"name": "old", "snaptime": time.time() - 7200, "description": "proxmox-cli: before upgrade"}]
+    api = pve(responses)
+    monkeypatch.setattr("sys.stdin", type("T", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr("builtins.input", lambda: "n")
+
+    assert cli.main(["ct", "rollback", "100"]) == 1
+
+    assert api.snapshot_writes == []
+    assert (
+        'back to snapshot old ("proxmox-cli: before upgrade", 2 hours ago)? Everything since then is lost.'
+        in capsys.readouterr().err
+    )
+
+
+def test_ct_rollback_refuses_a_locked_guest(pve, capsys):
+    responses = alma_responses()
+    responses[SNAP] = listed("old")
+    responses[CT_CONFIG] = {**responses[CT_CONFIG], "lock": "backup"}
+    api = pve(responses)
+
+    assert cli.main(["ct", "rollback", "100", "--yes"]) == 1
+
+    assert api.snapshot_writes == []
+    assert "alma is locked (backup); nothing was rolled back" in capsys.readouterr().err

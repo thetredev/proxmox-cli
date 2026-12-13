@@ -103,10 +103,10 @@ How to stop a running CT or VM before destroying it: `"shutdown"`, `"stop"`, or 
 ### `confirm_rollback`
 
 ```python
-def confirm_rollback(guest: Guest, snapshot: str, assume_yes: bool) -> bool
+def confirm_rollback(guest: Guest, snapshot: str, assume_yes: bool, detail: str='') -> bool
 ```
 
-Ask whether to throw away what the CT did since `snapshot` (default: no).
+Ask whether to throw away what the CT did since `snapshot` (default: no); `detail` tells which it is.
 
 ### `confirm_start`
 

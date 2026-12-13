@@ -143,9 +143,10 @@ def ask_how_to_stop(guest: Guest, assume_yes: bool) -> str | None:
     return STOP if answer == STOP else None
 
 
-def confirm_rollback(guest: Guest, snapshot: str, assume_yes: bool) -> bool:
-    """Ask whether to throw away what the CT did since ``snapshot`` (default: no)."""
-    question = f"Roll {guest.label} back to snapshot {snapshot}? Everything since then is lost."
+def confirm_rollback(guest: Guest, snapshot: str, assume_yes: bool, detail: str = "") -> bool:
+    """Ask whether to throw away what the CT did since ``snapshot`` (default: no); ``detail`` tells which it is."""
+    shown = f"{snapshot} ({detail})" if detail else snapshot
+    question = f"Roll {guest.label} back to snapshot {shown}? Everything since then is lost."
     if assume_yes:
         say(f"{question} yes (--yes)")
         return True

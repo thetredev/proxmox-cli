@@ -18,6 +18,7 @@ already has snapshots of its own gets ours on top of them; "nested" only describ
 import argparse
 import logging
 import re
+import secrets
 import time
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -200,8 +201,9 @@ class Snapshots:
         )
 
     def _next_name(self) -> str:
-        if self._stamp is None:
-            self._stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
+        if self._stamp is None:  # UTC, and a random part: two runs on one guest never pick the same name
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(self.clock()))
+            self._stamp = f"{stamp}-{secrets.token_hex(3)}"
         self._count += 1
         return f"{NAME_PREFIX}-{self._stamp}-{self._count}"
 
@@ -333,3 +335,31 @@ def describe(entry: dict[str, Any]) -> str:
     """One line for a snapshot of the list (the name and its description, safe for the terminal)."""
     text = sanitize(str(entry.get("description", "")).strip())
     return f"{entry['name']}" + (f" ({text})" if text else "")
+
+
+RECENT_SECONDS = 60  # a snapshot this young may be another run's, still in use
+
+
+def snapshot_detail(entry: dict[str, Any], now: float) -> str:
+    """What a question says about a snapshot: its description and when it was made (``snaptime``, seconds)."""
+    text = sanitize(str(entry.get("description", "")).strip())
+    snaptime = entry.get("snaptime")
+    parts = [f'"{text}"'] if text else []
+    if not isinstance(snaptime, int | float):
+        parts.append("made at an unknown time")
+    elif now - snaptime < RECENT_SECONDS:
+        parts.append("made less than a minute ago: another run may still be using it")
+    else:
+        parts.append(_ago(int(now - snaptime)))
+    return ", ".join(parts)
+
+
+def _ago(seconds: int) -> str:
+    for unit, size in (("day", 86400), ("hour", 3600)):
+        if seconds >= size:
+            return _count(seconds // size, unit)
+    return _count(seconds // 60, "minute")
+
+
+def _count(count: int, unit: str) -> str:
+    return f"{count} {unit}{'' if count == 1 else 's'} ago"

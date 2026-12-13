@@ -427,3 +427,18 @@ def test_vm_apply_takes_no_hcl_option(capsys):
         parse_arguments(["vm", "apply", "web.hcl", "--hcl", "hostname=web"])
 
     assert "unrecognized arguments: --hcl hostname=web" in capsys.readouterr().err
+
+
+def test_a_disk_added_after_it_was_shown_stops_the_destroy(pve, capsys):
+    api = destroyable(pve)
+    config = api.responses["nodes/pve/qemu/200/config"]
+    added = {**config, "scsi5": "vmdata:vm-200-disk-9,size=1G"}
+    reads = iter([config, added])  # the listing sees the disks as shown; the read before DELETE sees a new one
+    api.responses["nodes/pve/qemu/200/config"] = lambda **_: next(reads)
+
+    assert cli.main(["vm", "destroy", "--id", "200", "--force"]) == 1
+
+    assert (
+        "the disks of VM 200 - debian changed after they were shown; nothing was destroyed" in capsys.readouterr().err
+    )
+    assert not [write for write in api.writes if write[0] == "DELETE"]

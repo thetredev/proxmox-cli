@@ -29,6 +29,7 @@ already has snapshots of its own gets ours on top of them; "nested" only describ
 - `SNAPSHOT_TYPES`
 - `NO_SNAPSHOT_TYPES`
 - `FILE_TYPES`
+- `RECENT_SECONDS`
 
 ## Public
 
@@ -267,3 +268,25 @@ def describe(entry: dict[str, Any]) -> str
 ```
 
 One line for a snapshot of the list (the name and its description, safe for the terminal).
+
+### `snapshot_detail`
+
+```python
+def snapshot_detail(entry: dict[str, Any], now: float) -> str
+```
+
+What a question says about a snapshot: its description and when it was made (`snaptime`, seconds).
+
+## Internal
+
+### `_ago`
+
+```python
+def _ago(seconds: int) -> str
+```
+
+### `_count`
+
+```python
+def _count(count: int, unit: str) -> str
+```

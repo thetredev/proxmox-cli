@@ -6,6 +6,7 @@ import requests
 from proxmoxer import ResourceException
 
 from fake_pve import FakeApi, FakeShell, alma_responses, forbidden
+from proxmox import snapshot as snapshot_module
 from proxmox import workflow
 from proxmox.apply import ApplyError
 from proxmox.bootstrap import (
@@ -644,7 +645,9 @@ def test_every_script_gets_a_snapshot_that_says_which_script_it_is_before():
     )
 
 
-def test_a_snapshot_is_never_taken_or_removed_while_the_ct_is_mounted():
+def test_a_snapshot_is_never_taken_or_removed_while_the_ct_is_mounted(
+    fixed_run_suffix,
+):
     events, _shell, messages, _api = run({"chroot": ["a", "b"]}, snapshot=True)
 
     mounted = False
@@ -666,7 +669,12 @@ def test_a_snapshot_is_never_taken_or_removed_while_the_ct_is_mounted():
 
 
 def _snapshot_name(log, index=0):
-    return f"proxmox-{time.strftime('%Y%m%d-%H%M%S', time.localtime(1_800_000_000.0))}-{index + 1}"
+    return f"proxmox-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(1_800_000_000.0))}-abcdef-{index + 1}"
+
+
+@pytest.fixture
+def fixed_run_suffix(monkeypatch):
+    monkeypatch.setattr(snapshot_module.secrets, "token_hex", lambda nbytes: "abcdef")
 
 
 def test_a_failing_script_with_snapshots_unmounts_and_keeps_the_snapshot():

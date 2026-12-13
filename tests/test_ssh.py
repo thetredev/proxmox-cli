@@ -856,3 +856,35 @@ def test_a_login_with_no_node_name_is_an_error(ssh_config):
 
     with pytest.raises(ShellError, match="cannot tell which node"):
         shell.local_node()
+
+
+@pytest.mark.parametrize("value", ["backup", "snapshot", "rollback", "migrate"])
+def test_the_script_refuses_a_config_that_is_locked_by_proxmox(tmp_path, value):
+    conf = tmp_path / "100.conf"
+    conf.write_text(f"cores: 2\nlock: {value}\n", encoding="utf-8")
+    before = conf.read_text(encoding="utf-8")
+
+    result = run_script(tmp_path, conf, before, "cores: 4\n")
+
+    assert result.returncode == ssh.EXIT_LOCKED
+    assert f"the CT is locked ({value}) by Proxmox; nothing was written" in result.stderr
+    assert conf.read_text(encoding="utf-8") == before
+
+
+def test_a_lock_line_in_a_snapshot_section_does_not_block_the_write(tmp_path):
+    conf = tmp_path / "100.conf"
+    conf.write_text("cores: 2\n\n[before]\nlock: backup\n", encoding="utf-8")
+
+    result = run_script(tmp_path, conf, conf.read_text(encoding="utf-8"), "cores: 4\n\n[before]\nlock: backup\n")
+
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text(encoding="utf-8").startswith("cores: 4\n")
+
+
+def test_a_locked_config_is_reported_as_a_shell_error(ssh_config):
+    shell, _ = shell_with(
+        FakeSession(("", "the CT is locked (backup) by Proxmox; nothing was written\n", 5)), ssh_config
+    )
+
+    with pytest.raises(ShellError, match=r"cannot write .*locked \(backup\) by Proxmox"):
+        shell.write_ct_config("pve", 100, "old", "new")

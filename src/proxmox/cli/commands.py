@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from importlib.metadata import version as installed_version
@@ -63,7 +64,7 @@ from proxmox.report import Reporter, hide_secrets, sanitize, use_color
 from proxmox.scaffold import scaffold_ct, scaffold_vm
 from proxmox.selection import Selection
 from proxmox.selfcheck import check_setup, lab_facts, openssh_probe, sshd_journal
-from proxmox.snapshot import SnapshotOptions, Snapshots, describe
+from proxmox.snapshot import SnapshotOptions, Snapshots, describe, snapshot_detail
 from proxmox.ssh import create_shell
 from proxmox.tasks import ApplyError, api_errors
 from proxmox.workflow import ApplyOptions, Connection, apply_and_report, configure_ct
@@ -615,6 +616,11 @@ def run_destroy(args: argparse.Namespace, reporter: Reporter) -> int:
         if how is None:
             raise PlanError(f"the {noun} is running; nothing was stopped or destroyed")
         guest = stop_ct(client, guest, force=how == STOP, progress=reporter, kind=guest.kind)
+    # the disks were shown before the question: a disk added since then would go with the guest unasked
+    if sorted(referenced_disks(reader.get(guest.path("config")), guest.kind)) != sorted(disks):
+        raise PlanError(
+            f"the disks of {guest.label} changed after they were shown; nothing was destroyed. Run destroy again."
+        )
     destroy_ct(client, guest, prune=args.prune, progress=reporter, kind=guest.kind)
     return 0
 
@@ -675,7 +681,8 @@ def run_snapshot(args: argparse.Namespace, reporter: Reporter) -> int:
 def run_rollback(args: argparse.Namespace, reporter: Reporter) -> int:
     """``proxmox ct rollback`` / ``vm rollback``: put the guest back to a snapshot (the newest unless named)."""
     client = connect(Settings.from_env(), with_shell=False).client
-    guest = _the_guest(args, PveReader(client))
+    reader = PveReader(client)
+    guest = _the_guest(args, reader)
     snapshots = Snapshots(client, progress=reporter, kind=guest.kind)
     snapshots.bind(guest.node, guest.vmid)
     found = snapshots.entries()
@@ -685,7 +692,12 @@ def run_rollback(args: argparse.Namespace, reporter: Reporter) -> int:
     name = args.snapshot or names[-1]
     if name not in names:
         raise PlanError(f"{guest.label} has no snapshot {name!r}; it has: {', '.join(describe(e) for e in found)}")
-    if not confirm_rollback(guest, name, _assume_yes(args)):
+    lock = reader.get(guest.path("config")).get("lock")
+    if lock:  # Proxmox refuses it too; the message says why
+        raise PlanError(f"{guest.label} is locked ({lock}); nothing was rolled back. Try again when it is unlocked.")
+    entry = next(entry for entry in found if entry["name"] == name)
+    detail = snapshot_detail(entry, time.time())
+    if not confirm_rollback(guest, name, _assume_yes(args), detail):
         raise PlanError("not confirmed; nothing was rolled back")
     reporter(f"Rolling {guest.label} back to snapshot {name} ...")
     snapshots.rollback(name)

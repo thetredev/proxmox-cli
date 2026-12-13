@@ -817,9 +817,9 @@ one, as the snapshot would keep the disk. With `--snapshots nested` that step ca
 still hold the disk.
 
 ```
-proxmox ct snapshot alma                      # a snapshot of your own, named proxmox-DATE-TIME-1
+proxmox ct snapshot alma                      # a snapshot of your own, named proxmox-DATE-TIME-RANDOM-1 (UTC)
 proxmox ct snapshot 100 -n before-upgrade -m "before the dist upgrade"
-proxmox ct rollback alma                      # back to the newest snapshot (asks; --yes answers yes)
+proxmox ct rollback alma                      # back to the newest snapshot (asks, with its description and age; --yes answers yes)
 proxmox ct rollback 100 -s before-upgrade
 proxmox ct apply plan.bin --snapshots nested   # keep the snapshots until everything succeeded
 proxmox ct apply plan.bin --snapshots off
@@ -1198,7 +1198,9 @@ What the tool does and does not promise, in one place:
   setting for it). A task a call starts is then polled until it stops, and a failed look at a task is
   repeated a few times before the apply gives up. The error says the task may still be running on the node.
 - **Guest locks**: a call refused because Proxmox holds a lock on the guest (a backup, a snapshot) is repeated
-  for up to 600 seconds (`tasks.DEFAULT_LOCK_TIMEOUT`), then fails with the name of the lock holder.
+  for up to 600 seconds (`tasks.DEFAULT_LOCK_TIMEOUT`), then fails with the name of the lock holder. A raw `lxc`
+  write over SSH is not repeated: it is refused at once while the config has a `lock:` line, and the error
+  names the lock. A rollback of a locked guest is refused the same way.
 - **Two runs on one guest**: nothing stops two `proxmox` runs from changing the same guest at once. The apply
   notices a changed configuration only before a guarded config write, and the firewall writes check their own
   digests. Run one change per guest at a time.

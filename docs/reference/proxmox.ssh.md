@@ -30,6 +30,7 @@ The connection is made when the first command runs.
 - `READ_INTERVAL`
 - `WRITE_SCRIPT`
 - `EXIT_CHANGED`
+- `EXIT_LOCKED`
 - `STDIN_SCRIPT`
 - `Connect`
 

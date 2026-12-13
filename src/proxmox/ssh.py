@@ -48,6 +48,8 @@ set -eu
 mkdir -p "$(dirname "$2")"
 exec 9>"$2"
 timeout {timeout} flock 9 || {{ echo "cannot lock the CT config" >&2; exit 4; }}
+locked=$(sed -n '/^\\[/q; /^lock:/{{s/^lock: *//p;q}}' "$1")
+[ -z "$locked" ] || {{ echo "the CT is locked ($locked) by Proxmox; nothing was written" >&2; exit 5; }}
 [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$3" ] || {{ echo "the CT config changed" >&2; exit 3; }}
 tmp="$1.tmp.$$"
 trap 'rm -f "$tmp"' EXIT
@@ -55,6 +57,7 @@ cat > "$tmp"
 mv -f "$tmp" "$1"
 """
 EXIT_CHANGED = 3
+EXIT_LOCKED = 5  # the main section of the config has a ``lock:`` line (a backup, snapshot, migration, ...)
 
 # A shell script for ``sh -e -c`` that runs the script it reads from standard input. The script is
 # read completely first, so a command in it that reads standard input gets end-of-file instead of
@@ -223,6 +226,8 @@ class NodeShell:
         _, stderr, status = self.run(["sh", "-c", script, "sh", path, lock, digest], stdin=text.encode("utf-8"))
         if status == EXIT_CHANGED:
             raise ShellError(f"{path} changed while it was being updated; nothing was written")
+        if status == EXIT_LOCKED:
+            raise ShellError(f"cannot write {path}: {stderr.strip()}")
         if status != 0:
             raise ShellError(f"cannot write {path}: {stderr.strip() or f'exit status {status}'}")
 
