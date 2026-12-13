@@ -409,5 +409,70 @@ Facts:
 - [ ] DP7 keep tool upgrades deliberate
 
 
+## Plan-format compatibility pass (done)
+
+Reviewed: `plan_model` (`PLAN_VERSION`, `to_payload`, `from_payload`), `planfile` (`loads`, `check_plan`), the git history of `PLAN_VERSION`, `tests/test_planfile.py`, the README section on diff files, and how `config_file` and `created` are used.
+Run offline in-process (nothing written): one real plan from the test fixtures, re-framed with a valid checksum and signature in nine ways (missing field, other header version, extra keys, truncation, ...) to see what `loads` says.
+
+Facts:
+- `PLAN_VERSION` is 4. History: 1 on 2026-12-06 (first plan mode), 2 on 12-07 (signed, config stored), 3 on 12-09 (bootstrap options renamed), 4 on 12-11 (the `kind` field). It was bumped with every change of the format so far.
+- Only the exact version is accepted; there is no migration. The README says an older diff file is refused with "make the plan again".
+
+Results of the nine probes:
+- Header 3 or 5: "diff file version N is not supported (expected 4); make the plan again".
+- A version-3-shaped payload (no `kind`) under a valid version-4 header: "the diff file is damaged: 'kind'".
+- A change entry with an extra field, or a step with a missing field: "damaged: too many / not enough values to unpack (expected 5, got 6)".
+- Empty file, magic only, truncated header: clean, distinct messages.
+- Header version 4 with payload `version` = 99: loads, and `plan.version` is 99 (the payload's version is never compared with the header's or with `PLAN_VERSION`).
+- An unknown extra key in the payload: loads, and the key is dropped silently.
+
+### PF1. Nothing enforces a version bump (medium-low)
+- The discipline held for four versions in six days, but only by memory: the test pins `PLAN_VERSION == 4`, which reminds a developer who already knows to bump it, and nothing fails when the payload shape, the schema or the canonical form changes without a bump.
+- Fix: (a) a committed golden diff file made with a fixed key and time, which must load; (b) a fingerprint test over the payload keys, `GUEST_KINDS`, the step / change shapes and the schema tables, whose failure message says "bump PLAN_VERSION and update this fingerprint". Both are cheap; (a) also pins the signature framing.
+
+### PF2. A tool upgrade can invalidate a plan without a version change (low-medium)
+- Two checks depend on the tool's own canonical form, not on the file format: `prior_digest` (a hash of the canonical live state) and `check_plan` (`canonicalize(config) == desired`).
+- If an upgrade starts reading another option, changes a default or normalises a value differently, a plan made before it either reports "the node changed since the plan was made" (false drift, fixable with `--replan`) or is refused with "the diff file's desired state is not what its configuration gives", which sounds like tampering.
+- Both fail safe (nothing wrong is applied), but the message sends the user down the wrong path. Same shape as PF1.
+- Fix: treat a canonical-form change as a format change (bump), or store a short "canonical form" tag in the payload and, when it differs, say "made by a different version of this tool: make the plan again".
+
+### PF3. Messages for a file from a newer tool, and unchecked payload version (low)
+- A file with a higher header version (a plan made by a newer tool) gets the same "make the plan again" text as an old one; for a newer file the useful advice is to upgrade this tool.
+- `Plan.version` comes from the payload and is not compared with the header or `PLAN_VERSION`. The header is not covered by the HMAC (security finding 5), so the two can disagree and nothing notices.
+- Fix: compare the payload's version with the header's and refuse a mismatch; word the message for "newer" and "older" separately.
+
+### PF4. Format-mismatch errors read like corruption (low)
+- A payload with the right header but another shape ends as "damaged: 'kind'" or "too many values to unpack". Unknown extra keys are dropped without a word.
+- Fix: catch these in `from_payload` and say "this diff file has a different format than this tool expects (expected version 4)"; log dropped unknown keys at debug level.
+
+### PF5. The config path is stored as typed, so a plan applied elsewhere half-fails (low-medium)
+- `config_file` is `str(config_file)` as given on the command line (often relative). `workflow.apply_again` reopens it with `Path(plan.config_file)` relative to the current directory at apply time.
+- Using a plan from another directory or machine is the documented use (copy the key, apply in CI). If the first round leaves something to do (for example firewall rule order), the second round prints "Not planning again: ... it is gone" and the command exits 1, although the first round succeeded.
+- The stored path also carries a local directory name into a file that is meant to travel.
+- Fix: store the path as given for display plus a content hash, and make "the file is not here" a warning that names `ct plan` / `ct apply` to run from the source directory, with a clear exit status; consider storing only the file name.
+
+### PF6. A signed plan never expires (low)
+- `created` is shown by `ct diff` and never checked. A plan is valid for as long as the live state equals `prior`: after a manual revert, an old plan applies again (replay), and a plan from last month is applied without a word about its age.
+- Fix: warn above an age (for example 24 h) and refuse with `--max-age` / ask without `--yes`; show the age in the apply summary.
+
+### PF7. Policy is not written down (informational)
+- The comment above `PLAN_VERSION` lists versions 2-4 but not 1; the README covers "older" only. State the rule once (README and `planfile` docstring): a plan is applied by the same tool version that made it, there is no migration, and a plan is a short-lived artifact. This matters for CI setups where plan and apply run on different images.
+
+### What held up
+- The version has been bumped with every real format change in the history.
+- The frame is checked in a sensible order: size cap, magic, version, truncation, checksum, signature, payload shape, kind, `check_plan`; each failure has its own message (tested).
+- `from_payload` is strict about types (`_expect`), the action, the kind and the shape of changes, checks and steps, so a malformed payload cannot reach `apply`.
+- A plan of the other kind of guest, or of an unknown kind, is refused with a clear message.
+
+### Fix checklist (not started)
+- [ ] PF1 golden diff file and fingerprint test
+- [ ] PF2 tag or bump for the canonical form; message
+- [ ] PF3 payload version check; newer / older wording
+- [ ] PF4 friendlier format-mismatch errors
+- [ ] PF5 portable config path, second round without the file
+- [ ] PF6 age warning or limit
+- [ ] PF7 write the policy down
+
+
 ## Still to analyse
-Plan-format compatibility, documentation accuracy, HCL input validation, performance, memory.
+Documentation accuracy, HCL input validation, performance, memory.
