@@ -58,10 +58,11 @@ Nothing was run beyond one in-process probe for finding 1 (deleted afterwards). 
 - `pve._pin_fingerprint` uses proxmoxer's private `api._store`; an upgrade could silently drop fingerprint pinning.
 - The plan file header's format version is not covered by the HMAC (harmless today; the payload has its own version).
 
-### 6. Credentials committed in `.gitlab-ci.yml` (high; found in the documentation pass)
-- The commented-out `.test` job (lines 97-170) contains `PROXMOX_E2E_SSH_PRIVKEY_BASE64` (a base64 OpenSSH private key; it decodes to `-----BEGIN OPENSSH PRIVATE KEY-----`) and `PROXMOX_E2E_TOKEN_VALUE` (a 36-character API token value), at lines 111 and 107. They were added in commit `d02e26d` (2026-12-10), and the repository has remotes on gitlab.com (`main`, `develop`), so they are in the shared history. The values are not repeated in this document.
-- They look like credentials of the disposable end-to-end lab (`PROXMOX_E2E_*`, image `/var/lib/pve-lab/pve.qcow2`), which limits the damage, but AGENTS.md says "Never commit credentials, API tokens, host secrets ...", a comment is still in git history, and `.gitlab-ci.yml` is shipped in the sdist (DP1).
-- Fix: treat both as exposed: revoke the lab token and remove the key from the lab's `authorized_keys`, create new ones, and keep them only as masked, protected CI/CD variables. Delete the lines from the file. Rewrite history only if the repository is, or may become, public (rotation is the part that matters). Add a secret scanner (gitleaks or trufflehog) as a pre-commit hook and a CI job.
+### 6. Lab credentials in `.gitlab-ci.yml`: accepted as safe until v0.2.0 (decision of the owner, not a finding)
+- The commented-out `.test` job holds an API token and an SSH private key (both base64 or plain in the file, not repeated here). They belong to the owner's own PVE lab, which is not a secret environment, so they are treated as public.
+- Decision: **until v0.2.0 (Linux support feature-complete) these CI credentials count as safe. Nobody needs to rotate, remove or scan for them before then.** Revisit at v0.2.0: move them to masked, protected CI/CD variables, remove the lines, and decide about history and a secret scanner then.
+- Remaining note for that time: `.gitlab-ci.yml` is shipped in the sdist (DP1), so DP1's include list will keep it out anyway.
+- This item is out of the fix order below, and a secret scanner must not be added as a "finding" for it.
 
 ### What held up
 - Plan files: mode 0600, atomic write, HMAC with constant-time compare, size cap, kind check.
@@ -75,7 +76,7 @@ Each fix needs tests, README / `configs/ct.hcl` / AGENTS.md updates and `gen/gen
 - [ ] 3 TLS origin rule
 - [ ] 4 secret sources
 - [ ] 5 smaller items
-- [ ] 6 revoke and rotate the lab credentials, remove them from `.gitlab-ci.yml`, add a secret scan
+- [-] 6 deferred to v0.2.0 on purpose (see above)
 
 ## Correctness and convergence pass (done)
 
@@ -543,7 +544,7 @@ Not checked: the generated reference under `docs/` and the manual pages beyond t
 
 Overall: identifiers, paths, numbers and links are accurate to a degree that is unusual. The gaps are in what the text *promises* (DA2-DA3), in a few stale or inconsistent statements (DA4-DA6) and in what is missing (DA7).
 
-### DA1. See security finding 6 (committed credentials in `.gitlab-ci.yml`)
+### DA1. Lab credentials in `.gitlab-ci.yml` (deferred to v0.2.0, see security finding 6)
 
 ### DA2. `AGENTS.md` describes CI jobs that do not exist (medium-low)
 - It says CI "runs two jobs ... `lint` ... and `test` (`uv run pytest`)" and "`pages` job". The file has `lint`, `unit-tests-and-docs` (which also builds the documentation and the coverage artifacts) and `pages:public` (extends `.pages`).
@@ -587,7 +588,7 @@ Until the fixes land, the text should say what is true (or the code should be fi
 - The documented tool chain claims (lint, types, 100 % coverage, gate 98) are true.
 
 ### Fix checklist (not started)
-- [ ] DA1 see security finding 6 (do first)
+- [-] DA1 deferred to v0.2.0 (see security finding 6)
 - [ ] DA2 CI paragraph and ruff rule list in `AGENTS.md`
 - [ ] DA3 reword the promises, or fix the code, per item
 - [ ] DA4 one source for the rollback command; `gen/genall.sh`
@@ -737,5 +738,5 @@ The tool is short-lived, so only peak size matters, not leaks.
 
 ## Summary of the analysis
 
-All areas of `PLAN_OPTIMIZE.md` are now analysed; every finding has a fix checklist, none of the fixes is started.
-Suggested order: (1) rotate and remove the credentials committed in `.gitlab-ci.yml` (security finding 6); (2) H1 and M1/M2 together (what a config file may do and how big it may be); (3) the T1 tests, then security finding 1 together with D1; (4) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts); (5) the dependency and documentation items; (6) performance items P1-P3 once real task durations are collected.
+All areas of `PLAN_OPTIMIZE.md` are now analysed; every finding has a fix checklist, none of the fixes is started. The lab credentials in `.gitlab-ci.yml` are deliberately left alone until v0.2.0 (security finding 6).
+Suggested order: (1) H1 and M1/M2 together (what a config file may do and how big it may be); (2) the T1 tests, then security finding 1 together with D1; (3) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts); (4) the dependency and documentation items; (5) performance items P1-P3 once real task durations are collected.
