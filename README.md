@@ -31,11 +31,14 @@ $ proxmox ct apply alma.plan               # create or update the CT
   over SSH or `pct exec`.
 - **Setup check and manual**: `proxmox check` tries the API and SSH logins; `proxmox man` shows the manual pages.
 - **Power commands and destroy**: start, shutdown, stop, restart and destroy a CT by ID or file.
-- **Safe by default**: API token login, verified TLS, strict SSH host keys, secrets never printed.
+- **Safe by default**: API token login, TLS checked against your certificate authority or a pinned fingerprint,
+  strict SSH host keys, and secrets hidden in output by their names (see [Configuration](#configuration) and
+  [Limits and guarantees](#limits-and-guarantees)).
 
 ## Install
 
-Needs [uv](https://docs.astral.sh/uv/) and Python 3.15 (uv fetches it).
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.15 (uv fetches it). Python 3.15 is required, not only
+convenient: the source uses PEP 810 lazy imports, which older interpreters and their `ast` module cannot read.
 
 ```
 git clone https://gitlab.com/thetre.dev/cli/proxmox/proxmox-cli.git
@@ -660,11 +663,29 @@ proxmox ct apply <diff file> -i <infra dir> -b -p <fqdn>
 | Command | Options |
 | --- | --- |
 | every command | `-v` verbose, `-q` quiet, `-y` yes, `-f` force |
+| `ct init` | `-n` name |
+| `ct list` | `-j` json |
+| `ct show` | `-u` unique, `-d` with-defaults |
+| `ct import` | `-o` output, `-u` unique, `-d` with-defaults |
 | `ct validate` | `-j` json |
 | `ct plan` | `-i` id, `-o` output |
+| `ct diff` | `-l` live (also `--online`) |
 | `ct apply` | `-b` boot, `-I` bootstrap-internet, `-N` no-bootstrap-internet, `-i` configure, `-p` ping |
 | `ct configure` | `-i` infra, `-b` boot, `-p` ping |
+| `ct snapshot` | `-n` name, `-m` description |
+| `ct rollback` | `-s` snapshot |
 | `ct destroy` | `-i` id, `-h` hostname (a bare `-h` is still help) |
+| `vm init` | `-n` name |
+| `vm list` | `-j` json |
+| `vm show` | `-u` unique, `-d` with-defaults |
+| `vm import` | `-o` output, `-u` unique, `-d` with-defaults |
+| `vm validate` | `-j` json |
+| `vm plan` | `-i` id, `-o` output |
+| `vm diff` | `-l` live (also `--online`) |
+| `vm apply` | `-b` boot |
+| `vm snapshot` | `-n` name, `-m` description |
+| `vm rollback` | `-s` snapshot |
+| `vm destroy` | `-i` id |
 
 ## Diff files
 
@@ -678,8 +699,9 @@ scripts as root on it. So:
   in CI), copy the key there with mode 600, or pass `--trust-plan` for a file you trust.
 - Signed or not, a loaded plan is checked: its stored configuration must be valid and must be what
   its desired state was made from (that is what `--replan` plans again from, and where the bootstrap
-  scripts come from), and every step must be an API call this tool makes, on this CT, with
-  parameters it sets. At apply time the plan's node must be a node of the cluster, and the stored
+  scripts come from), and every step must be one of the API calls this tool makes, on this CT, carrying
+  only parameter names this tool sets. The values come from the stored configuration, which is validated;
+  the steps are not checked against the Proxmox API's value rules when a plan is loaded. At apply time the plan's node must be a node of the cluster, and the stored
   steps must be exactly the steps that planning the stored configuration against the node gives: a
   diff file whose steps were edited (also with `--trust-plan`) is refused, since what you read in the
   plan would not be what is applied.
@@ -1162,6 +1184,30 @@ pyinfra runs as a subprocess (from the same virtualenv) and is never imported in
 `pyinfra_cli` monkey-patches sockets and threads with gevent on import, which would affect the PVE
 API and SSH clients. The `@pve_lxc` connector (`proxmox.pyinfra_connector`, registered as a
 `pyinfra.connectors` entry point) is loaded by pyinfra only.
+
+## Limits and guarantees
+
+What the tool does and does not promise, in one place:
+
+- **API calls**: each call to the Proxmox API waits at most 5 seconds (proxmoxer's default; there is no
+  setting for it). A task a call starts is then polled until it stops, and a failed look at a task is
+  repeated a few times before the apply gives up. The error says the task may still be running on the node.
+- **Guest locks**: a call refused because Proxmox holds a lock on the guest (a backup, a snapshot) is repeated
+  for up to 600 seconds (`tasks.DEFAULT_LOCK_TIMEOUT`), then fails with the name of the lock holder.
+- **Two runs on one guest**: nothing stops two `proxmox` runs from changing the same guest at once. The apply
+  notices a changed configuration only before a guarded config write, and the firewall writes check their own
+  digests. Run one change per guest at a time.
+- **Signals**: Ctrl-C, SIGTERM and SIGHUP all run the same cleanup (kept snapshots are named, bootstrap
+  unmounts the CT). The exit status is 130, 143 or 129.
+- **Bootstrap scripts**: a script that runs longer than its `timeout` is stopped on the node by `timeout`, which
+  stops the apply with an error. A `boot` script runs inside the CT through `pct exec`, so processes it started
+  inside the CT may keep running.
+- **Diff files**: a signed diff file does not expire; it is checked against the node when it is applied. A diff
+  file made by another format version is refused, so make the plan again. A diff file's stored
+  configuration path is only used to plan a second round: if the file is not there, the tool asks for its
+  path instead of searching for it.
+- **Sizes**: a configuration file may be at most 1 MiB, with at most 10,000 list items and map entries; a
+  diff file may be at most 64 MiB.
 
 ## Wiki and Code Architecture
 

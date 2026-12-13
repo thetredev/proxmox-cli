@@ -317,7 +317,7 @@ SNAPSHOT_MODES = ("off", "atomic", "nested")
 def _snapshot_options(parser: argparse.ArgumentParser, kind: str = KIND_CT) -> None:
     """``--snapshots`` of every command that changes a CT or VM."""
     noun = GuestKind(kind).noun
-    kept = "for `ct rollback`" if kind == KIND_CT else "to roll back to (in the Proxmox web interface)"
+    kept = f"to go back with `{GuestKind(kind).command} rollback`"
     parser.add_argument(
         "--snapshots",
         choices=SNAPSHOT_MODES,
@@ -511,7 +511,8 @@ def _add_import(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> No
         "import",
         "import",
         f"Write the live configuration of a {noun} to an HCL2 file, to manage a {noun} that was made by hand "
-        f"(the same text as `{command} show`). An existing file is never overwritten. Only reads the node.",
+        f"(the same text as `{command} show`). An existing file is refused, not overwritten (checked before "
+        "the write). Only reads the node.",
     )
     _ct_argument(parser, kind)
     parser.add_argument(
@@ -519,7 +520,10 @@ def _add_import(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> No
         "--output",
         type=Path,
         metavar="FILE",
-        help=f"the file to write (default: {'HOSTNAME' if kind == KIND_CT else 'NAME'}.hcl in the current directory)",
+        help=(
+            f"the file to write (default: {'the hostname' if kind == KIND_CT else 'the name'} as NAME.hcl in "
+            f"the current directory, or {command}-ID.hcl when that is not a safe file name)"
+        ),
     )
 
 
@@ -528,13 +532,13 @@ def _add_init(commands: argparse._SubParsersAction, kind: str = KIND_CT) -> None
         text = (
             "Create a starting point for a new CT in DIR: NAME.hcl (a minimal definition that validates; the values "
             "that depend on your node are marked CHANGE) and infra/deploy.py (a minimal pyinfra deploy for "
-            "`ct configure`). Existing files are never overwritten: an existing NAME.hcl is an error, an existing "
-            "infra/deploy.py is kept. Needs no connection to the node."
+            "`ct configure`). Existing files are not overwritten: an existing NAME.hcl is an error (checked before "
+            "the write), an existing infra/deploy.py is kept. Needs no connection to the node."
         )
     else:
         text = (
             "Create a starting point for a new VM in DIR: NAME.hcl (a minimal definition that validates; the values "
-            "that depend on your node are marked CHANGE). An existing NAME.hcl is never overwritten. Needs no "
+            "that depend on your node are marked CHANGE). An existing NAME.hcl is refused, not overwritten. Needs no "
             "connection to the node."
         )
     parser = _leaf(commands, "init", "init", text)

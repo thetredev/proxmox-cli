@@ -10,9 +10,9 @@ snapshot first, through the same routine ``ct snapshot`` uses (``Snapshots.creat
   and all of them are removed together once everything succeeded.
 
 If a thing fails, its snapshot (and, nested, the earlier ones) is kept and named, so the user can go
-back with ``proxmox ct rollback``. Only snapshots this run made are ever removed, never one that was
-there before. Proxmox always chains snapshots, so a CT that already has snapshots of its own gets
-ours on top of them; "nested" only describes the snapshots of this tool.
+back with ``proxmox ct rollback`` (``proxmox vm rollback`` for a VM). Only snapshots this run made
+are ever removed, never one that was there before. Proxmox always chains snapshots, so a CT that
+already has snapshots of its own gets ours on top of them; "nested" only describes the snapshots of this tool.
 """
 
 import argparse
@@ -317,9 +317,10 @@ class Snapshots:
         if not self.kept:
             return
         names = ", ".join(self.kept)
+        command = GuestKind(self.kind).command
         self.progress(
             f"Kept snapshot(s) of {self.noun} {self.vmid}: {names}. The last one is the state before the change that "
-            f"failed: go back with `proxmox ct rollback {self.vmid} --snapshot {self.kept[-1]}`."
+            f"failed: go back with `proxmox {command} rollback {self.vmid} --snapshot {self.kept[-1]}`."
         )
 
 

@@ -421,13 +421,13 @@ Facts:
 - Direct dependencies are declared and used, with no reliance on transitive imports except `setuptools_scm` (DP4).
 
 ### Fix checklist (not started)
-- [ ] DP1 explicit sdist include list
-- [ ] DP2 upper bounds, lowest-direct CI job
-- [ ] DP3 introspection tests for the internals in use
-- [ ] DP4 pin and list the build requirements
-- [ ] DP5 README note (3.15)
-- [ ] DP6 audit / bot / digests (after a decision on the audit service)
-- [ ] DP7 keep tool upgrades deliberate
+- [x] DP1 explicit sdist include list
+- [x] DP2 upper bounds (`paramiko<6`, `proxmoxer<3`, `pyinfra<4`, `python-hcl2<9`) and lower bounds on the dev tools, so `uv sync --resolution lowest-direct` installs; the suite passes there (4687 passed, measured in a copy of the repository). The CI jobs are written as commented-out jobs at the bottom of `.gitlab-ci.yml` (`unit-tests-lowest`, `upgrade-lock-and-test`), meant for the future; they are not active. The upgrade job tests the new lock but does not yet open a merge request with it.
+- [x] DP3 `tests/test_library_internals.py` checks the real proxmoxer, paramiko and pyinfra classes and signatures the code uses (no network)
+- [x] DP4 build requirements bounded (`hatchling>=1.33.0,<2`, `setuptools-scm>=10.3.4,<11`); hatch-vcs removed (not used)
+- [x] DP5 README install section says that Python 3.15 is required and why
+- [x] DP6 audit: `audit` job (scheduled, non-blocking, commented out at the bottom of `.gitlab-ci.yml`), accepted by the owner. Not done: a renovate-style bot and pinning the images by digest (both belong to the release job, which does not exist yet)
+- [x] DP7 AGENTS.md: upgrades are deliberate, the caps and lower bounds are explained
 
 
 ## Plan-format compatibility pass (done)
@@ -603,12 +603,12 @@ Until the fixes land, the text should say what is true (or the code should be fi
 
 ### Fix checklist (not started)
 - [-] DA1 deferred to v0.2.0 (see security finding 6)
-- [ ] DA2 CI paragraph and ruff rule list in `AGENTS.md`
-- [ ] DA3 reword the promises, or fix the code, per item
-- [ ] DA4 one source for the rollback command; `gen/genall.sh`
-- [ ] DA5 complete the short-option table
-- [ ] DA6 four small corrections
-- [ ] DA7 "Limits and guarantees" section
+- [x] DA2 CI paragraph (real job names, the e2e job is commented out) and the D100-D107 rules in `AGENTS.md`
+- [x] DA3 reworded: README diff files, "Safe by default", the SSH command timeout, and the AGENTS error-handling and `--trust-plan` statements (the code is unchanged; R4, H3, H5 are still open and named where the text says so)
+- [x] DA4 the rollback command comes from `GuestKind.command` for `--snapshots` help, the kept-snapshot message and the `snapshot.py` docstring; `gen/genall.sh` run
+- [x] DA5 the short-option table lists every short option of `ct` and `vm`
+- [x] DA6 the four corrections (`import` default name, check-then-write wording, known_hosts, apply.py steps)
+- [x] DA7 README "Limits and guarantees" section
 
 
 ## Performance pass (done)

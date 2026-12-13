@@ -226,3 +226,51 @@ pages:public:
 #   rules:
 #     - !reference [.pages, rules]
 #     - if: $CI_SERVER_HOST != "gitlab.com"
+
+# ---------------------------------------------------------------------------------------------
+# Meant for the future (commented out): jobs for dependency checks (FINDINGS.md DP2 and DP6).
+# They are not active; uncomment them when they are wanted, and check the image tags first.
+# ---------------------------------------------------------------------------------------------
+
+# DP2: the oldest versions that the dependency bounds allow must still pass the suite.
+# `uv sync --resolution lowest-direct` ignores uv.lock (it resolves again), so the job
+# does not use --locked. Nothing is published from this job.
+# unit-tests-lowest:
+#   stage: test
+#   image: astral/uv:python3.15-alpine3.23
+#   needs:
+#     - job: lint
+#       artifacts: false
+#   before_script:
+#     - apk add --no-cache git rsvg-convert imagemagick font-liberation libwebp-tools
+#   script:
+#     - uv sync --resolution lowest-direct
+#     - uv run pytest
+#   rules:
+#     - !reference [.ci_rules, rules]
+
+# DP2 and DP6: a scheduled pipeline (Settings > CI/CD > Schedules, with CI_PIPELINE_SOURCE "schedule")
+# upgrades the lock and runs the suite on the newest versions the bounds allow, so a break shows up here
+# first. TODO: open a merge request with the new uv.lock instead of only testing it.
+# upgrade-lock-and-test:
+#   stage: test
+#   image: astral/uv:python3.15-alpine3.23
+#   before_script:
+#     - apk add --no-cache git rsvg-convert imagemagick font-liberation libwebp-tools
+#   script:
+#     - uv lock --upgrade
+#     - uv sync --locked
+#     - uv run pytest
+#   rules:
+#     - if: $CI_PIPELINE_SOURCE == "schedule"
+
+# DP6: a vulnerability audit of the locked packages. `uv audit` sends the package list of uv.lock to
+# its audit service (accepted for this project). Scheduled, not on every push; it does not block.
+# audit:
+#   stage: test
+#   image: astral/uv:python3.15-alpine3.23
+#   script:
+#     - uv audit
+#   allow_failure: true
+#   rules:
+#     - if: $CI_PIPELINE_SOURCE == "schedule"

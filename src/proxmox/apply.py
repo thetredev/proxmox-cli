@@ -6,7 +6,8 @@ then the stored configuration is planned again against the node as it is now and
 applied (like ``git push --force``: the configuration wins). Replaying the stored steps against
 a different state could delete or overwrite the wrong things, so they are never replayed then.
 
-The steps are plain Proxmox API calls. Calls that start a Proxmox task (creating a CT, resizing a
+The steps are Proxmox API calls, plus raw config lines over SSH and the disk removal of a destroy
+step. Calls that start a Proxmox task (creating a CT, resizing a
 disk) are waited for; the first failing step stops everything, and nothing is rolled back. An
 interrupt (Ctrl-C) stops it as well, and says how far it got.
 """

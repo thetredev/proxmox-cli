@@ -207,6 +207,23 @@ def test_a_failing_change_keeps_its_snapshot_and_names_it():
     assert f"`proxmox ct rollback 100 --snapshot {kept}`" in messages[-1]
 
 
+def test_a_kept_vm_snapshot_is_named_with_the_vm_rollback_command():
+    api = FakeApi({})
+    messages: list[str] = []
+    snapshots = Snapshots(
+        api, options=SnapshotOptions(), progress=messages.append, timing=NO_SLEEP, clock=lambda: NOON, kind="qemu"
+    )
+    snapshots.bind("pve", 200)
+    snapshots.kept.append("before")
+
+    snapshots.report_kept()
+
+    assert messages == [
+        "Kept snapshot(s) of VM 200: before. The last one is the state before the change that failed: "
+        "go back with `proxmox vm rollback 200 --snapshot before`."
+    ]
+
+
 def test_an_interrupt_keeps_the_snapshots_too():
     snapshots, _, messages = make(SnapshotOptions(nested=True))
 

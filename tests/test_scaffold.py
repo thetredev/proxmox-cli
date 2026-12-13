@@ -124,15 +124,20 @@ def test_a_vm_definition_is_never_overwritten_and_needs_a_valid_name(tmp_path):
         scaffold_vm("-bad-", tmp_path)
 
 
+def clauses(specifier):
+    """The clauses of a version specifier, spacing and order aside (``>=1,<2`` and ``<2, >=1`` are equal)."""
+    return sorted(part.strip() for part in specifier.split(","))
+
+
 def test_the_deploy_names_the_pyinfra_version_of_pyproject(tmp_path):
     import tomllib
 
     pyproject = tomllib.loads(Path(__file__).parents[1].joinpath("pyproject.toml").read_text(encoding="utf-8"))
     (requirement,) = [item for item in pyproject["project"]["dependencies"] if item.startswith("pyinfra")]
     wanted = requirement.removeprefix("pyinfra")
-    assert pyinfra_requirement() == wanted
+    assert clauses(pyinfra_requirement()) == clauses(wanted)
     scaffold_ct("web", tmp_path)
-    assert f"Requires pyinfra {wanted} to be installed" in (tmp_path / "infra" / "deploy.py").read_text(
+    assert f"Requires pyinfra {pyinfra_requirement()} to be installed" in (tmp_path / "infra" / "deploy.py").read_text(
         encoding="utf-8"
     )
 

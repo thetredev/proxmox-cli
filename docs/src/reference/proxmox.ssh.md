@@ -10,7 +10,8 @@ That is: reading and writing the raw `lxc.*` and `devN` lines of a CT's config f
 `ct_raw`), the `bootstrap` scripts (`pct mount`, `systemd-nspawn`, `pct exec`) and the
 internet check (`ping` inside the CT). The login uses the key from `PROXMOX_SSH_PUBKEY`: the
 public key file picks the matching private key from the SSH agent, so no private key is read from
-disk or stored here. The node's host key must already be in `~/.ssh/known_hosts`; an unknown
+disk or stored here. The node's host key must already be in `known_hosts` (the user's file or the
+system-wide one); an unknown
 host is refused instead of trusted.
 
 Every command runs in its own SSH channel. Data the command needs (a script, a config file) is

@@ -124,7 +124,7 @@ Print the running Proxmox VE version of the node.
 proxmox ct init [OPTIONS] [DIR]
 ```
 
-Create a starting point for a new CT in DIR: NAME.hcl (a minimal definition that validates; the values that depend on your node are marked CHANGE) and infra/deploy.py (a minimal pyinfra deploy for \`ct configure\`). Existing files are never overwritten: an existing NAME.hcl is an error, an existing infra/deploy.py is kept. Needs no connection to the node.
+Create a starting point for a new CT in DIR: NAME.hcl (a minimal definition that validates; the values that depend on your node are marked CHANGE) and infra/deploy.py (a minimal pyinfra deploy for \`ct configure\`). Existing files are not overwritten: an existing NAME.hcl is an error (checked before the write), an existing infra/deploy.py is kept. Needs no connection to the node.
 
 **-n**, **--name** *NAME*
 :   the CT's hostname, and the file's name
@@ -166,7 +166,7 @@ Print the live configuration of a CT as an HCL2 definition (the reverse of \`ct 
 proxmox ct import [OPTIONS] ID|HOSTNAME
 ```
 
-Write the live configuration of a CT to an HCL2 file, to manage a CT that was made by hand (the same text as \`ct show\`). An existing file is never overwritten. Only reads the node.
+Write the live configuration of a CT to an HCL2 file, to manage a CT that was made by hand (the same text as \`ct show\`). An existing file is refused, not overwritten (checked before the write). Only reads the node.
 
 *ID|HOSTNAME*
 :   the CT: its ID, or its exact name on the cluster (a number from 100 up is taken as an ID)
@@ -178,7 +178,7 @@ Write the live configuration of a CT to an HCL2 file, to manage a CT that was ma
 :   also write the options that have their Proxmox default value (left out by default)
 
 **-o**, **--output** *FILE*
-:   the file to write (default: HOSTNAME.hcl in the current directory)
+:   the file to write (default: the hostname as NAME.hcl in the current directory, or ct-ID.hcl when that is not a safe file name)
 
 ### proxmox ct exec
 
@@ -303,7 +303,7 @@ proxmox ct apply [OPTIONS] DIFF_FILE
 Apply a diff file (made by \`ct plan --output\`), unless the node changed since the plan was made. Then bootstrap a new CT and boot or configure it, if asked to.
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept for \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 *DIFF\_FILE*
 :   the diff file; '-' reads it from standard input (with --plan: the CONFIG\_FILE to plan)
@@ -356,7 +356,7 @@ Configure the inside of a CT with pyinfra: wait until the CT is running and onli
 :   the HCL2 definition of the CT
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept for \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 **-i**, **--infra** *INFRA\_DIR*
 :   the infra directory (contains deploy.py)
@@ -417,7 +417,7 @@ Start a stopped CT and wait until it runs.
 :   the CT's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept for \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 ### proxmox ct shutdown
 
@@ -431,7 +431,7 @@ Shut a CT down cleanly and wait until it is stopped.
 :   the CT's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept for \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 **--timeout** *SECONDS*
 :   the seconds Proxmox gives the CT to shut down cleanly (also before a restart's boot); a CT that has not stopped by then makes the command fail, it is not killed (default: Proxmox's own, 60)
@@ -448,7 +448,7 @@ Stop a CT at once (like pulling the plug) and wait until it is stopped.
 :   the CT's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept for \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 ### proxmox ct restart
 
@@ -462,7 +462,7 @@ Restart (reboot cleanly) a running CT and wait until it runs again.
 :   the CT's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept for \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the CT, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`ct rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 **--timeout** *SECONDS*
 :   the seconds Proxmox gives the CT to shut down cleanly (also before a restart's boot); a CT that has not stopped by then makes the command fail, it is not killed (default: Proxmox's own, 60)
@@ -473,7 +473,7 @@ Restart (reboot cleanly) a running CT and wait until it runs again.
 proxmox vm init [OPTIONS] [DIR]
 ```
 
-Create a starting point for a new VM in DIR: NAME.hcl (a minimal definition that validates; the values that depend on your node are marked CHANGE). An existing NAME.hcl is never overwritten. Needs no connection to the node.
+Create a starting point for a new VM in DIR: NAME.hcl (a minimal definition that validates; the values that depend on your node are marked CHANGE). An existing NAME.hcl is refused, not overwritten. Needs no connection to the node.
 
 **-n**, **--name** *NAME*
 :   the VM's name, and the file's name
@@ -515,7 +515,7 @@ Print the live configuration of a VM as an HCL2 definition (the reverse of \`vm 
 proxmox vm import [OPTIONS] ID|NAME
 ```
 
-Write the live configuration of a VM to an HCL2 file, to manage a VM that was made by hand (the same text as \`vm show\`). An existing file is never overwritten. Only reads the node.
+Write the live configuration of a VM to an HCL2 file, to manage a VM that was made by hand (the same text as \`vm show\`). An existing file is refused, not overwritten (checked before the write). Only reads the node.
 
 *ID|NAME*
 :   the VM: its ID, or its exact name on the cluster (a number from 100 up is taken as an ID)
@@ -527,7 +527,7 @@ Write the live configuration of a VM to an HCL2 file, to manage a VM that was ma
 :   also write the options that have their Proxmox default value (left out by default)
 
 **-o**, **--output** *FILE*
-:   the file to write (default: NAME.hcl in the current directory)
+:   the file to write (default: the name as NAME.hcl in the current directory, or vm-ID.hcl when that is not a safe file name)
 
 ### proxmox vm snapshot
 
@@ -620,7 +620,7 @@ proxmox vm apply [OPTIONS] DIFF_FILE
 Apply a diff file (made by \`vm plan --output\`), unless the node changed since the plan was made. Then boot the VM, if asked to.
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to roll back to (in the Proxmox web interface). nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`vm rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 *DIFF\_FILE*
 :   the diff file; '-' reads it from standard input (with --plan: the CONFIG\_FILE to plan)
@@ -669,7 +669,7 @@ Start a stopped VM and wait until it runs.
 :   the VM's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to roll back to (in the Proxmox web interface). nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`vm rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 ### proxmox vm shutdown
 
@@ -683,7 +683,7 @@ Shut a VM down cleanly and wait until it is stopped.
 :   the VM's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to roll back to (in the Proxmox web interface). nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`vm rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 **--timeout** *SECONDS*
 :   the seconds Proxmox gives the VM to shut down cleanly (also before a restart's boot); a VM that has not stopped by then makes the command fail, it is not killed (default: Proxmox's own, 60)
@@ -700,7 +700,7 @@ Stop a VM at once (like pulling the plug) and wait until it is stopped.
 :   the VM's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to roll back to (in the Proxmox web interface). nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`vm rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 ### proxmox vm restart
 
@@ -714,7 +714,7 @@ Restart (reboot cleanly) a running VM and wait until it runs again.
 :   the VM's ID
 
 **--snapshots** *off|atomic|nested*
-:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to roll back to (in the Proxmox web interface). nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
+:   off: take no snapshot. atomic: every change is preceded by a snapshot of the VM, removed again once the change succeeded, so they are never nested; the one of a failed change is kept to go back with \`vm rollback\`. nested: keep the snapshots of the changes until everything succeeded, one on top of the other, and remove them all at the end (default: atomic)
 
 **--timeout** *SECONDS*
 :   the seconds Proxmox gives the VM to shut down cleanly (also before a restart's boot); a VM that has not stopped by then makes the command fail, it is not killed (default: Proxmox's own, 60)

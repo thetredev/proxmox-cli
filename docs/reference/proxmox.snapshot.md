@@ -16,9 +16,9 @@ snapshot first, through the same routine `ct snapshot` uses (`Snapshots.create`)
   and all of them are removed together once everything succeeded.
 
 If a thing fails, its snapshot (and, nested, the earlier ones) is kept and named, so the user can go
-back with `proxmox ct rollback`. Only snapshots this run made are ever removed, never one that was
-there before. Proxmox always chains snapshots, so a CT that already has snapshots of its own gets
-ours on top of them; "nested" only describes the snapshots of this tool.
+back with `proxmox ct rollback` (`proxmox vm rollback` for a VM). Only snapshots this run made
+are ever removed, never one that was there before. Proxmox always chains snapshots, so a CT that
+already has snapshots of its own gets ours on top of them; "nested" only describes the snapshots of this tool.
 
 ## Constants
 
