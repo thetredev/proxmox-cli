@@ -5,6 +5,7 @@ The VMs have a blank disk and are never started, so these tests cost the same wi
 """
 
 import json
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from proxmoxer import ResourceException
 
 from e2e_cts import LabApi
+from e2e_lab import vm_vcpus
 from proxmox import cli
 from proxmox.lab import ENV_STORAGE
 
@@ -24,7 +26,10 @@ LIVE_VMID = 9122
 PLAIN_VMID = 9123
 FILE_STORAGE = "local"  # a directory storage: its raw VM disks cannot be snapshotted
 FILE_TYPES = ("dir", "nfs", "cifs", "glusterfs")
-BASE = 'name = "e2e-vm-{vmid}"\nvmid = {vmid}\nostype = "l26"\n\nmemory {{\n  dedicated = {memory}\n}}\n'
+BASE = (
+    'name = "e2e-vm-{vmid}"\nvmid = {vmid}\nostype = "l26"\n\n'
+    "cpu {{\n  cores = {cores}\n}}\n\nmemory {{\n  dedicated = {memory}\n}}\n"
+)
 DISK = '\ndisk "{slot}" {{\n  storage = "{storage}"\n  size    = "{size}"\n}}\n'
 
 
@@ -36,7 +41,7 @@ class Vms:
 
     def file(self, vmid: int, *, memory: int = 128, disks: dict[str, str] | None = None, extra: str = "") -> Path:
         """A VM definition with a blank disk (``scsi0`` of 1G by default) on the lab's storage."""
-        text = BASE.format(vmid=vmid, memory=memory)
+        text = BASE.format(vmid=vmid, memory=memory, cores=vm_vcpus(os.process_cpu_count() or os.cpu_count() or 1))
         for slot, size in (disks or {"scsi0": "1G"}).items():
             text += DISK.format(slot=slot, storage=self.storage, size=size)
         path = self.directory / f"vm{vmid}-{memory}-{abs(hash((text, extra)))}.hcl"

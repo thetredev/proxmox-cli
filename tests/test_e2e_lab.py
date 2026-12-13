@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import e2e_plugin
-from e2e_lab import ENV_FILE
+from e2e_lab import ENV_FILE, vm_vcpus
 from proxmox import lab
 from proxmox.config import ConfigError
 from proxmox.lab import LabConfig, LabError, LabVm, qemu_command, unclean_shutdown_message
@@ -588,3 +588,29 @@ def test_prerequisites_without_ssh_keyscan_for_the_check(tmp_path):
 
     assert lab.prerequisites(LabConfig(image=image), which=only_qemu.get, kvm=kvm, keyscan=False) == []
     assert lab.prerequisites(LabConfig(image=image), which=only_qemu.get, kvm=kvm) == ["ssh-keyscan is not installed"]
+
+
+# --- the vCPUs of the E2E test VMs ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("host_cpus", "vcpus"),
+    [
+        (2, 2),  # 2 / 2 - 2 = -1: two vCPUs
+        (4, 2),  # 0: two vCPUs
+        (5, 4),  # 0.5: at least four
+        (6, 4),  # 1: at least four
+        (8, 4),  # 2: at least four
+        (10, 4),  # 3: at least four
+        (12, 4),  # 4
+        (16, 6),  # 6
+        (32, 14),  # 14
+    ],
+)
+def test_the_vms_get_half_the_cpus_less_two_with_a_floor_of_four(host_cpus, vcpus):
+    assert vm_vcpus(host_cpus) == vcpus
+
+
+def test_a_system_with_one_cpu_cannot_run_the_e2e_vms():
+    with pytest.raises(RuntimeError, match=r"at least 2 vCPUs.*1 CPU"):
+        vm_vcpus(1)
