@@ -660,10 +660,10 @@ Host: 16 CPUs, 31 GB RAM, rootless podman, lab image on local disk. One run per 
 - AGENTS.md already shares CTs between tests in software mode. The next savings are in teardown (destroying CTs one by one) and in the three snapshot tests that each build a CT with the same options (`test_lab_snapshots.py`).
 - A test that is `(skipped)` in one mode and not in the other is run once per mode in CI; that is intended.
 
-### P5. Nothing in the tool measures its own waits (low)
-- There is no per-command timing in the output or in the debug log except `task %s finished (%.2f s)` in `wait_for_task`. The task durations that P1 depends on are therefore not available from the e2e runs.
-- Cheapest way to get them: run an e2e test with `--debug --log-file` (this shows every API request with its time and the task durations); I did not add or run such a test, because AGENTS.md forbids more e2e runs than the owner asked for here.
-- Fix: log API request durations at debug level in `pve.LoggedApi` and a summary line (requests, time in API, time waiting) at the end of `apply`.
+### P5. Task durations can be had from the debug log, but nothing summarises them (low)
+- Correction of my first write-up: `pve.LoggedResource` already logs every API call with its duration at debug level (`api GET <path> {...} (0.03 s)`), and `wait_for_task` logs `task <upid> finished (N s)`. So the real task durations that P1 depends on are available with `-v --log-file FILE` on any run; I did not collect them because that needs one more e2e run than the two asked for in the performance step.
+- What is missing is a summary: no line at the end of `plan` / `apply` says how many requests were made and how long was spent in the API and in waiting for tasks.
+- Fix: count requests and time in `LoggedApi` and print one summary line at debug level (or with `-v`) at the end of a command. A short script over the log gives the P1 numbers meanwhile.
 
 ### P6. Items checked and found fine
 - Plan building: CPU time is a few milliseconds in-process (6-47 ms for a full plan with the fake, the first call includes imports).
@@ -677,8 +677,65 @@ Host: 16 CPUs, 31 GB RAM, rootless podman, lab image on local disk. One run per 
 - [ ] P2 parallel firewall reads, shared node-wide lists
 - [ ] P3 `lazy import` of `hcl2` and `dotenv`
 - [ ] P4 faster e2e teardown, shared CTs in the snapshot tests
-- [ ] P5 request timing at debug level and a summary line
+- [ ] P5 a summary line (requests, time in API, time waiting); collect real task durations with `-v --log-file` first
 
 
-## Still to analyse
-Memory.
+## Memory pass (done)
+
+Method: peak resident memory (`ru_maxrss`) of throw-away processes, in-process with the repo's fakes; nothing talked to a node and no e2e run was needed (the unbounded-read questions are about local parsing and buffering, and the e2e lab only returns small answers). Temporary files were created in `/tmp` and removed.
+The tool is short-lived, so only peak size matters, not leaks.
+
+### Measured
+
+| input | size | peak RSS | time |
+| --- | --- | --- | --- |
+| HCL file with one long `description` (rejected by the 8,192 character rule after parsing) | 1 / 2 / 5 MiB | 244 / 450 / 1,064 MiB | 0.2-0.5 s |
+| HCL file with a 100,000-entry `environment` map (accepted) | 1.2 MiB | 592 MiB | 13.0 s |
+| the same with 220,000 entries | 2.6 MiB | 1,154 MiB | 26.9 s |
+| include chain, every file includes the next one twice (17 files) | 2^16 include paths | 46 MiB | 26.9 s (8 levels: 0.3 s, 12 levels: 1.8 s) |
+| plan file, payload padded to 10 / 50 MiB (cap is 64 MiB) | 10 / 50 MiB | 70 / 230 MiB | 0.02 / 0.11 s |
+| `ct list`, `ct plan` on a node with 50,000 guests | | 93 / 98 MiB (start 61) | 0.17 / 0.20 s |
+| `_Stream` collecting remote output | 64 MiB | 129 MiB (buffer + decoded text) | |
+| a real plan file for the sample CT | 3,757 bytes | | |
+
+### M1. HCL parsing uses about 200-450 times the file size, and the file size is not limited (medium)
+- Confirms and extends H2. A 5 MiB file needs 1 GiB; a 20 MiB file needs about 4 GiB (measured earlier). The cost is python-hcl2's parse tree, before any rule of this tool runs.
+- The tool never limits the file size, the number of `includes` or the number of entries in a map. The `environment` map with 100,000 entries is accepted as valid and takes 13 s and 592 MiB; the time is linear, about 130 microseconds per entry.
+- Real definition files are a few KiB (`tests/ct/snippet.hcl`, which uses every option, is the largest sample), so a limit costs nobody anything.
+- Fix: refuse files above a limit (for example 1 MiB, one `stat` and one bounded read) before parsing, also for includes; cap map and list sizes in validation (`environment`, `bootstrap.variables`, `tags`, firewall rules, devices already have 256). Report the limit in the message and in `configs/ct.hcl`.
+
+### M2. Include expansion is exponential in time (medium-low; belongs to HCL input validation)
+- Every `includes` entry is read, parsed and merged again, also when the same file was already included. A chain where each of 17 tiny files includes the next one twice takes 27 s (2^16 paths, 0.4 ms each); at 24 levels it would be about an hour. Memory stays flat (46 MiB), so this is CPU, not RAM.
+- Include loops are detected, but the depth and the number of files are not limited, and a repeated file is not cached.
+- Fix: cache the parsed and merged result per resolved path within one load, and limit the depth (for example 16) and the total number of files (for example 64).
+
+### M3. Remote output is collected without a limit and held twice (low-medium)
+- `ssh_session._Stream` keeps all of a command's output in a `bytearray`; `text()` then makes a decoded `str` of it. 64 MiB of output peak at 129 MiB. Output also goes line by line to `on_output` (the progress display), so the collected copy is only needed for the return value and for error messages.
+- Callers that use the return value only look at the last line or a few lines (`bootstrap._last_line`, `configure.ping`), or at short results (`id -u`, `pct mount`). The one large read is `read_ct_config` (`cat` of the CT config file, limited by what Proxmox allows).
+- A bootstrap script that prints a lot (a verbose package build, `yes`) therefore grows the tool's memory for as long as it runs, up to the script's timeout (30 minutes by default, 24 hours at most).
+- The speed concern from security finding 5 is negligible (181 ms for 32 MiB without newlines, see the performance pass).
+- Fix: keep only the tail of the output (for example the last 1 MiB, which covers every `_last_line` use) and say so ("output truncated") when it was cut; stream the rest through `on_output` as now.
+
+### M4. The plan file limit is far above any real plan (low)
+- `planfile.MAX_PLAN_SIZE` is 64 MiB, for files and for standard input; a real plan for the sample CT is 3.7 KB. A plan of the full size loads without trouble (50 MiB payload: +50 MiB RSS, 0.11 s), so there is no amplification problem, only a generous limit.
+- Fix (optional): lower the limit to something like 8 MiB. Changing it needs the README, AGENTS.md and `tests/test_planfile.py` updated, and old larger plans cannot exist in practice.
+
+### M5. Checked and fine
+- `tasks._task_log_tail` asks for `limit=20` and shows 10 lines; task logs are not read in full.
+- The debug log (`-v`) records the path, the parameters (redacted) and the duration of each API call, never the response body; scripts are logged as size and SHA-256 (`ssh.loggable`).
+- A node with 50,000 guests costs `ct list` and `ct plan` only about 35 MiB extra and 0.2 s.
+- A plan file read from a file or from standard input is read with a bound (`MAX_PLAN_SIZE + 1`) before it is parsed or checked.
+- No module-level caches or growing global state (short-lived process), the plan key and the config digest are small.
+- Parsing a config reads each file once (`load_ct_config_with_digest`).
+
+### Fix checklist (not started)
+- [ ] M1 file size limit before parsing, entry caps in validation
+- [ ] M2 include cache, depth and file count limits
+- [ ] M3 keep only the tail of remote output
+- [ ] M4 lower `MAX_PLAN_SIZE` (optional)
+
+
+## Summary of the analysis
+
+All areas of `PLAN_OPTIMIZE.md` are now analysed; every finding has a fix checklist, none of the fixes is started.
+Suggested order: (1) rotate and remove the credentials committed in `.gitlab-ci.yml` (security finding 6); (2) H1 and M1/M2 together (what a config file may do and how big it may be); (3) the T1 tests, then security finding 1 together with D1; (4) C1, K2/C4 (retries and the digest lock), R2/R3 (signals, abandoned scripts); (5) the dependency and documentation items; (6) performance items P1-P3 once real task durations are collected.
