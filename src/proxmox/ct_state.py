@@ -1,7 +1,7 @@
 """Reading the current state of guests (containers, and virtual machines as far as they are listed)
 through the Proxmox API (read-only), and the API paths of a guest (``guest_path``)."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -9,7 +9,7 @@ lazy from proxmoxer import ResourceException
 
 from proxmox.ct_model import Slots, config_from_api
 from proxmox.ct_raw import lxc_from_conf
-from proxmox.firewall import firewall_from_api
+from proxmox.firewall import firewall_digests, firewall_from_api
 from proxmox.pve import Api
 from proxmox.ssh import Shell, ShellError
 from proxmox.vm_model import config_from_api as vm_config_from_api
@@ -106,6 +106,7 @@ class CurrentCt:
     canonical: dict[str, Any]
     slots: Slots
     api_digest: str | None  # Proxmox's digest of the CT config
+    firewall_digests: dict[str, Any] = field(default_factory=dict)  # Proxmox's digests of the firewall's objects
 
 
 class PveReader:
@@ -167,13 +168,14 @@ class PveReader:
         """The config of a container and, if asked, its firewall and raw LXC options."""
         config = self.get(guest.path("config"))
         canonical, slots = config_from_api(config)
+        digests: dict[str, Any] = {}
         if with_firewall:
-            canonical["firewall"] = self._read_firewall(guest.path("firewall"))
+            canonical["firewall"], digests = self._read_firewall(guest.path("firewall"))
         if with_lxc:
             if self.shell is None:
                 raise ShellError("raw LXC options are read over SSH, but no SSH login is configured")
             canonical["lxc"] = lxc_from_conf(self.shell.read_ct_config(guest.node, guest.vmid))
-        return CurrentCt(guest, canonical, slots, config.get("digest"))
+        return CurrentCt(guest, canonical, slots, config.get("digest"), digests)
 
     def read_vm(self, guest: Guest, *, with_firewall: bool, with_lxc: bool = False) -> CurrentCt:
         """The config of a VM (with pending changes applied) and, if asked, its firewall.
@@ -182,20 +184,20 @@ class PveReader:
         """
         config = self.get(guest.path("config"))
         canonical, slots = vm_config_from_api(config)
+        digests: dict[str, Any] = {}
         if with_firewall:
-            canonical["firewall"] = self._read_firewall(guest.path("firewall"))
-        return CurrentCt(guest, canonical, slots, config.get("digest"))
+            canonical["firewall"], digests = self._read_firewall(guest.path("firewall"))
+        return CurrentCt(guest, canonical, slots, config.get("digest"), digests)
 
-    def _read_firewall(self, base: str) -> dict[str, Any]:
+    def _read_firewall(self, base: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The firewall in canonical form, and the digests Proxmox gave its objects."""
         ipsets = {}
         for entry in self.get(f"{base}/ipset") or []:
             ipsets[entry["name"]] = (entry, self.get(f"{base}/ipset/{entry['name']}") or [])
-        return firewall_from_api(
-            self.get(f"{base}/options") or {},
-            self.get(f"{base}/rules") or [],
-            self.get(f"{base}/aliases") or [],
-            ipsets,
-        )
+        options = self.get(f"{base}/options") or {}
+        rules = self.get(f"{base}/rules") or []
+        aliases = self.get(f"{base}/aliases") or []
+        return firewall_from_api(options, rules, aliases, ipsets), firewall_digests(options, rules, aliases, ipsets)
 
 
 def does_not_exist(error: ResourceException) -> bool:

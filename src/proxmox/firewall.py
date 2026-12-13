@@ -107,20 +107,23 @@ _RULE_STEP_KEYS = frozenset({*(key.replace("_", "-") for key in _RULE_PARAMS), "
 # (method, path below the guest's API path, allowed parameters). A parameter "delete" lists
 # options to remove: each must be allowed as well.
 FIREWALL_STEP_SHAPES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
-    ("PUT", re.compile("firewall/options"), frozenset({*FIREWALL_OPTION_KEYS, "delete"})),
+    ("PUT", re.compile("firewall/options"), frozenset({*FIREWALL_OPTION_KEYS, "delete", "digest"})),
     ("POST", re.compile("firewall/rules"), _RULE_STEP_KEYS),
-    ("PUT", re.compile("firewall/rules/[0-9]+"), _RULE_STEP_KEYS | {"delete"}),
-    ("DELETE", re.compile("firewall/rules/[0-9]+"), frozenset()),
+    ("PUT", re.compile("firewall/rules/[0-9]+"), _RULE_STEP_KEYS | {"delete", "digest"}),
+    ("DELETE", re.compile("firewall/rules/[0-9]+"), frozenset({"digest"})),
     ("POST", re.compile("firewall/aliases"), frozenset({"name", "cidr", "comment"})),
-    ("PUT", re.compile("firewall/aliases/[^/]+"), frozenset({"cidr", "comment"})),
-    ("DELETE", re.compile("firewall/aliases/[^/]+"), frozenset()),
+    ("PUT", re.compile("firewall/aliases/[^/]+"), frozenset({"cidr", "comment", "digest"})),
+    ("DELETE", re.compile("firewall/aliases/[^/]+"), frozenset({"digest"})),
     ("POST", re.compile("firewall/ipset"), frozenset({"name", "comment", "rename"})),
     ("DELETE", re.compile("firewall/ipset/[^/]+"), frozenset({"force"})),
     ("POST", re.compile("firewall/ipset/[^/]+"), frozenset({"cidr", "nomatch", "comment"})),
     # an entry's path ends with its CIDR, which has a slash of its own: ipset/lan/10.0.0.0/24
-    ("PUT", re.compile("firewall/ipset/[^/]+/[^/]+(?:/[0-9]+)?"), frozenset({"nomatch", "comment"})),
-    ("DELETE", re.compile("firewall/ipset/[^/]+/[^/]+(?:/[0-9]+)?"), frozenset()),
+    ("PUT", re.compile("firewall/ipset/[^/]+/[^/]+(?:/[0-9]+)?"), frozenset({"nomatch", "comment", "digest"})),
+    ("DELETE", re.compile("firewall/ipset/[^/]+/[^/]+(?:/[0-9]+)?"), frozenset({"digest"})),
 )
+# A digest is what Proxmox answers a read with: a write that carries the digest of the object it changes is refused
+# if the object changed since (the "detected modified configuration" answer). Only the writes that take one get it
+# (not a POST, nor the removal of a whole IP set).
 
 
 # --- validation ----------------------------------------------------------------------
@@ -631,20 +634,50 @@ def rule_params(rule: Mapping[str, Any]) -> dict[str, Any]:
     return params
 
 
+def firewall_digests(
+    options: Mapping[str, Any],
+    rules: Sequence[Mapping[str, Any]],
+    aliases: Sequence[Mapping[str, Any]],
+    ipsets: Mapping[str, tuple[Mapping[str, Any], Sequence[Mapping[str, Any]]]],
+) -> dict[str, Any]:
+    """The digests Proxmox gives the firewall's objects as read (what a write of each one must carry).
+
+    Options: one digest. Rules: a list, by position. Aliases: by lower-case name. IP sets: by lower-case name,
+    with the digest of each entry by CIDR.
+    """
+    return {
+        "options": options.get("digest"),
+        "rules": [rule.get("digest") for rule in rules],
+        "aliases": {alias["name"].lower(): alias.get("digest") for alias in aliases},
+        "ipsets": {
+            name.lower(): {"entries": {entry["cidr"]: entry.get("digest") for entry in entries}}
+            for name, (_entry, entries) in ipsets.items()
+        },
+    }
+
+
+def _with_digest(params: dict[str, Any], digest: Any) -> dict[str, Any]:
+    """The parameters of a write, with the digest of the object it changes (if Proxmox gave one)."""
+    return {**params, "digest": digest} if digest else params
+
+
 def firewall_steps(
     base: str,
     desired: Mapping[str, Any],
     current: Mapping[str, Any],
     options: set[str] | None,
+    digests: Mapping[str, Any] | None = None,
 ) -> list[Step]:
     """The calls that bring a guest's firewall to the configured state.
 
-    ``options`` names the firewall options that differ (None: set all configured options).
+    ``options`` names the firewall options that differ (None: set all configured options). ``digests`` is
+    ``firewall_digests`` of the live firewall: each write of an existing object carries that object's digest.
     """
     wanted = desired.get("firewall", {})
     if not wanted:
         return []
-    steps = _option_steps(base, wanted, options)
+    digests = digests or {}
+    steps = _option_steps(base, wanted, options, digests.get("options"))
 
     rules = wanted.get("rules")
     rule_updates: list[Step] = []
@@ -658,17 +691,36 @@ def firewall_steps(
                 unset = sorted(key.replace("_", "-") for key in old if key in _RULE_PARAMS and key not in new)
                 if unset:
                     params["delete"] = ",".join(unset)
-                rule_updates.append(Step("PUT", f"{base}/rules/{index}", params, f"update rule #{index}"))
+                rule_updates.append(
+                    Step(
+                        "PUT",
+                        f"{base}/rules/{index}",
+                        _with_digest(params, _at(digests.get("rules"), index)),
+                        f"update rule #{index}",
+                    )
+                )
         for position in reversed(range(len(rules), len(current_rules))):
-            deletions.append(Step("DELETE", f"{base}/rules/{position}", {}, f"delete rule #{position}"))
+            deletions.append(
+                Step(
+                    "DELETE",
+                    f"{base}/rules/{position}",
+                    _with_digest({}, _at(digests.get("rules"), position)),
+                    f"delete rule #{position}",
+                )
+            )
         for index in range(len(current_rules), len(rules)):
             additions.append(Step("POST", f"{base}/rules", rule_params(rules[index]), f"add rule #{index}"))
 
-    removals, updates = _alias_and_ipset_steps(base, wanted, current)
+    removals, updates = _alias_and_ipset_steps(base, wanted, current, digests)
     return [*steps, *rule_updates, *deletions, *removals, *updates, *additions]
 
 
-def _option_steps(base: str, wanted: Mapping[str, Any], options: set[str] | None) -> list[Step]:
+def _at(items: Any, index: int) -> Any:
+    """The digest at ``index`` of a list of digests (None if there is none)."""
+    return items[index] if isinstance(items, list) and index < len(items) else None
+
+
+def _option_steps(base: str, wanted: Mapping[str, Any], options: set[str] | None, digest: Any) -> list[Step]:
     configured = wanted.get("options", {})
     changed = {key: value for key, value in configured.items() if options is None or key in options}
     if not changed:
@@ -677,20 +729,29 @@ def _option_steps(base: str, wanted: Mapping[str, Any], options: set[str] | None
     unset = [key for key, value in changed.items() if value is None]
     if unset:  # reset to the default: remove the option
         params["delete"] = ",".join(unset)
-    return [Step("PUT", f"{base}/options", params, "set the firewall options")]
+    return [Step("PUT", f"{base}/options", _with_digest(params, digest), "set the firewall options")]
 
 
 def _alias_and_ipset_steps(
-    base: str, wanted: Mapping[str, Any], current: Mapping[str, Any]
+    base: str, wanted: Mapping[str, Any], current: Mapping[str, Any], digests: Mapping[str, Any]
 ) -> tuple[list[Step], list[Step]]:
     removals: list[Step] = []
     updates: list[Step] = []
+    alias_digests = digests.get("aliases") or {}
+    set_digests = digests.get("ipsets") or {}
 
     if "aliases" in wanted:
         have = current.get("aliases", {})
         for key, old in have.items():
             if key not in wanted["aliases"]:
-                removals.append(Step("DELETE", f"{base}/aliases/{old['name']}", {}, f"delete alias {old['name']}"))
+                removals.append(
+                    Step(
+                        "DELETE",
+                        f"{base}/aliases/{old['name']}",
+                        _with_digest({}, alias_digests.get(key)),
+                        f"delete alias {old['name']}",
+                    )
+                )
         for key, alias in wanted["aliases"].items():
             params = {"cidr": alias["cidr"], "comment": alias.get("comment", "")}
             if key not in have:
@@ -699,7 +760,12 @@ def _alias_and_ipset_steps(
                 )
             elif (alias["cidr"], alias.get("comment", "")) != (have[key]["cidr"], have[key].get("comment", "")):
                 updates.append(
-                    Step("PUT", f"{base}/aliases/{have[key]['name']}", params, f"update alias {alias['name']}")
+                    Step(
+                        "PUT",
+                        f"{base}/aliases/{have[key]['name']}",
+                        _with_digest(params, alias_digests.get(key)),
+                        f"update alias {alias['name']}",
+                    )
                 )
 
     if "ipsets" in wanted:
@@ -710,11 +776,13 @@ def _alias_and_ipset_steps(
                     Step("DELETE", f"{base}/ipset/{old['name']}", {"force": 1}, f"delete IP set {old['name']}")
                 )
         for key, ipset in wanted["ipsets"].items():
-            updates.extend(_ipset_steps(base, ipset, have.get(key)))
+            updates.extend(_ipset_steps(base, ipset, have.get(key), (set_digests.get(key) or {}).get("entries", {})))
     return removals, updates
 
 
-def _ipset_steps(base: str, ipset: Mapping[str, Any], old: Mapping[str, Any] | None) -> list[Step]:
+def _ipset_steps(
+    base: str, ipset: Mapping[str, Any], old: Mapping[str, Any] | None, entry_digests: Mapping[str, Any]
+) -> list[Step]:
     name = ipset["name"]
     steps: list[Step] = []
     if old is None:
@@ -736,11 +804,25 @@ def _ipset_steps(base: str, ipset: Mapping[str, Any], old: Mapping[str, Any] | N
     set_path = f"{base}/ipset/{name}"
     for cidr in old_entries:
         if cidr not in new_entries:
-            steps.append(Step("DELETE", f"{set_path}/{cidr}", {}, f"remove {cidr} from IP set {name}"))
+            steps.append(
+                Step(
+                    "DELETE",
+                    f"{set_path}/{cidr}",
+                    _with_digest({}, entry_digests.get(cidr)),
+                    f"remove {cidr} from IP set {name}",
+                )
+            )
     for cidr, entry in new_entries.items():
         params = {"nomatch": int(entry.get("nomatch", False)), "comment": entry.get("comment", "")}
         if cidr not in old_entries:
             steps.append(Step("POST", set_path, {"cidr": cidr, **params}, f"add {cidr} to IP set {name}"))
         elif entry != old_entries[cidr]:
-            steps.append(Step("PUT", f"{set_path}/{cidr}", params, f"update {cidr} in IP set {name}"))
+            steps.append(
+                Step(
+                    "PUT",
+                    f"{set_path}/{cidr}",
+                    _with_digest(params, entry_digests.get(cidr)),
+                    f"update {cidr} in IP set {name}",
+                )
+            )
     return steps

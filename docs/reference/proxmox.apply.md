@@ -354,7 +354,7 @@ def __init__(self, api: Api, node: str | None, vmid: int, kind: str, expected: s
 def for_steps(cls, api: Api, steps: list[Step], node: str | None, vmid: int, kind: str) -> _ConfigLock | None
 ```
 
-The lock for the digest the steps carry, or None if none does (nothing is locked then).
+The lock for the config digest the steps carry, or None if none does (nothing is locked then).
 
 #### `_read`
 
@@ -368,7 +368,7 @@ def _read(self) -> str | None
 def check(self, step: Step) -> None
 ```
 
-Before a step that carries the digest: the config must be as this run left it.
+Before a config write that carries the digest: the config must be as this run left it.
 
 #### `refresh`
 
@@ -384,6 +384,14 @@ After a step: what the config looks like now is what the next step expects (the 
 def _read_digest(api: Api, node: str | None, vmid: int, kind: str) -> str | None
 ```
 
+### `_is_config_write`
+
+```python
+def _is_config_write(step: Step) -> bool
+```
+
+Whether a step changes the guest's config (its digest is the config's; a firewall object has its own).
+
 ### `_with_fresh_digest`
 
 ```python
@@ -391,6 +399,8 @@ def _with_fresh_digest(api: Api, step: Step, node: str | None, vmid: int, kind: 
 ```
 
 Taking a snapshot changes the guest's config file, so Proxmox's digest (the lock of a config update) moves.
+
+A firewall write carries the digest of its own object, which a snapshot does not change: it is kept as planned.
 
 ### `_run`
 

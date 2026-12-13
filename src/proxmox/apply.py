@@ -674,16 +674,19 @@ class _ConfigLock:
 
     @classmethod
     def for_steps(cls, api: Api, steps: list[Step], node: str | None, vmid: int, kind: str) -> _ConfigLock | None:
-        """The lock for the digest the steps carry, or None if none does (nothing is locked then)."""
-        expected = next((str(step.params["digest"]) for step in steps if step.params.get("digest")), None)
+        """The lock for the config digest the steps carry, or None if none does (nothing is locked then)."""
+        expected = next(
+            (str(step.params["digest"]) for step in steps if _is_config_write(step) and step.params.get("digest")),
+            None,
+        )
         return cls(api, node, vmid, kind, expected) if expected is not None else None
 
     def _read(self) -> str | None:
         return _read_digest(self.api, self.node, self.vmid, self.kind)
 
     def check(self, step: Step) -> None:
-        """Before a step that carries the digest: the config must be as this run left it."""
-        if not step.params.get("digest"):
+        """Before a config write that carries the digest: the config must be as this run left it."""
+        if not _is_config_write(step) or not step.params.get("digest"):
             return
         live = self._read()
         if live is not None and live != self.expected:
@@ -705,9 +708,17 @@ def _read_digest(api: Api, node: str | None, vmid: int, kind: str) -> str | None
         raise ApplyError(f"cannot read the config digest of {GuestKind(kind).noun} {vmid}: {exc}") from exc
 
 
+def _is_config_write(step: Step) -> bool:
+    """Whether a step changes the guest's config (its digest is the config's; a firewall object has its own)."""
+    return step.path.endswith("/config")
+
+
 def _with_fresh_digest(api: Api, step: Step, node: str | None, vmid: int, kind: str = KIND_CT) -> Step:
-    """Taking a snapshot changes the guest's config file, so Proxmox's digest (the lock of a config update) moves."""
-    if "digest" not in step.params:
+    """Taking a snapshot changes the guest's config file, so Proxmox's digest (the lock of a config update) moves.
+
+    A firewall write carries the digest of its own object, which a snapshot does not change: it is kept as planned.
+    """
+    if not _is_config_write(step) or "digest" not in step.params:
         return step
     digest = _read_digest(api, node, vmid, kind)
     return replace(step, params={**step.params, "digest": digest}) if digest else step

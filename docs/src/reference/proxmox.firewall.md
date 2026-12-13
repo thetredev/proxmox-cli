@@ -104,15 +104,27 @@ def rule_params(rule: Mapping[str, Any]) -> dict[str, Any]
 
 A canonical firewall rule as API parameters.
 
+### `firewall_digests`
+
+```python
+def firewall_digests(options: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], aliases: Sequence[Mapping[str, Any]], ipsets: Mapping[str, tuple[Mapping[str, Any], Sequence[Mapping[str, Any]]]]) -> dict[str, Any]
+```
+
+The digests Proxmox gives the firewall's objects as read (what a write of each one must carry).
+
+Options: one digest. Rules: a list, by position. Aliases: by lower-case name. IP sets: by lower-case name,
+with the digest of each entry by CIDR.
+
 ### `firewall_steps`
 
 ```python
-def firewall_steps(base: str, desired: Mapping[str, Any], current: Mapping[str, Any], options: set[str] | None) -> list[Step]
+def firewall_steps(base: str, desired: Mapping[str, Any], current: Mapping[str, Any], options: set[str] | None, digests: Mapping[str, Any] | None=None) -> list[Step]
 ```
 
 The calls that bring a guest's firewall to the configured state.
 
-`options` names the firewall options that differ (None: set all configured options).
+`options` names the firewall options that differ (None: set all configured options). `digests` is
+`firewall_digests` of the live firewall: each write of an existing object carries that object's digest.
 
 ## Internal
 
@@ -261,20 +273,36 @@ def _diff_aliases(changes: list[Change], desired: Mapping[str, Mapping[str, Any]
 def _diff_ipsets(changes: list[Change], desired: Mapping[str, Mapping[str, Any]], current: Mapping[str, Any]) -> None
 ```
 
+### `_with_digest`
+
+```python
+def _with_digest(params: dict[str, Any], digest: Any) -> dict[str, Any]
+```
+
+The parameters of a write, with the digest of the object it changes (if Proxmox gave one).
+
+### `_at`
+
+```python
+def _at(items: Any, index: int) -> Any
+```
+
+The digest at `index` of a list of digests (None if there is none).
+
 ### `_option_steps`
 
 ```python
-def _option_steps(base: str, wanted: Mapping[str, Any], options: set[str] | None) -> list[Step]
+def _option_steps(base: str, wanted: Mapping[str, Any], options: set[str] | None, digest: Any) -> list[Step]
 ```
 
 ### `_alias_and_ipset_steps`
 
 ```python
-def _alias_and_ipset_steps(base: str, wanted: Mapping[str, Any], current: Mapping[str, Any]) -> tuple[list[Step], list[Step]]
+def _alias_and_ipset_steps(base: str, wanted: Mapping[str, Any], current: Mapping[str, Any], digests: Mapping[str, Any]) -> tuple[list[Step], list[Step]]
 ```
 
 ### `_ipset_steps`
 
 ```python
-def _ipset_steps(base: str, ipset: Mapping[str, Any], old: Mapping[str, Any] | None) -> list[Step]
+def _ipset_steps(base: str, ipset: Mapping[str, Any], old: Mapping[str, Any] | None, entry_digests: Mapping[str, Any]) -> list[Step]
 ```

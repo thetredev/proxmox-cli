@@ -147,6 +147,7 @@ A live guest (a container or a virtual machine) in canonical form.
 - `canonical: dict[str, Any]`
 - `slots: Slots`
 - `api_digest: str | None`
+- `firewall_digests: dict[str, Any]`
 
 ### class `PveReader`
 
@@ -247,8 +248,10 @@ The config of a VM (with pending changes applied) and, if asked, its firewall.
 #### `_read_firewall`
 
 ```python
-def _read_firewall(self, base: str) -> dict[str, Any]
+def _read_firewall(self, base: str) -> tuple[dict[str, Any], dict[str, Any]]
 ```
+
+The firewall in canonical form, and the digests Proxmox gave its objects.
 
 ### `does_not_exist`
 

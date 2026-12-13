@@ -765,6 +765,11 @@ A failed look at a Proxmox task (no answer, a server error) is repeated, up to f
 looks keep failing, or the task does not end within its time limit, the message says the task may still be
 running on the node (look at the CT before you apply again).
 
+A guest that is locked while a change is made (a backup, or a snapshot of another run) refuses the change. The
+apply waits for the lock to go, for up to 10 minutes, then makes the change again (up to three times). Proxmox
+refuses such a call before it does anything, so repeating it changes nothing twice. If the lock stays, the apply
+stops and says which lock it is (`backup`, ...); what the apply did before that is kept as it is.
+
 A CT that is mounted for a `chroot` script is locked and cannot be snapshotted, so with snapshots each
 chroot script gets its own mount, inside its snapshot (without them the CT is mounted once for all scripts).
 Only snapshots this run made are removed, never one that was there before. `--snapshots off` takes none

@@ -8,6 +8,7 @@ Every wait takes a ``Timing``: the clock and the pause are injectable, so tests 
 """
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -26,6 +27,10 @@ DEFAULT_TASK_TIMEOUT = 1800.0  # seconds; creating a CT from a large template ca
 DEFAULT_POLL_INTERVAL = 2.0  # the longest pause between two looks
 FIRST_POLL_INTERVAL = 0.25  # most tasks end within a second: look early, then less often
 MAX_POLL_ERRORS = 5  # failed looks at a task, one after the other, before the wait gives up (the task goes on)
+DEFAULT_LOCK_TIMEOUT = 600.0  # seconds a guest may stay locked (a backup, a snapshot) before a call gives up
+MAX_LOCK_RETRIES = 3  # calls refused because of a lock that is then gone are made again, this many times at most
+_LOCKED = re.compile(r"is locked \(([^)]*)\)")
+_GUEST_PATH = re.compile(r"(nodes/[^/]+/(?:lxc|qemu)/[0-9]+)(?:/|$)")
 
 
 def real_sleep(seconds: float) -> None:
@@ -60,6 +65,7 @@ class Timing:
 
     task_timeout: float = DEFAULT_TASK_TIMEOUT
     poll_interval: float = DEFAULT_POLL_INTERVAL
+    lock_timeout: float = DEFAULT_LOCK_TIMEOUT
     sleep: Callable[[float], None] = real_sleep
     monotonic: Callable[[], float] = time.monotonic
 
@@ -97,16 +103,58 @@ def run_task(
 ) -> Any:
     """Call ``method path`` and, if that starts a task, wait until it has finished.
 
-    API errors become an ApplyError that starts with ``failure`` (``"booting CT 100 failed"``),
-    if given.
+    A call that Proxmox refuses because the guest is locked (a backup or another snapshot runs) is made again once
+    the lock is gone, up to ``MAX_LOCK_RETRIES`` times. Proxmox refuses such a call before it does anything, so
+    repeating it cannot repeat a change. API errors become an ApplyError that starts with ``failure``
+    (``"booting CT 100 failed"``), if given.
     """
-    try:
-        result = getattr(api(path), method.lower())(**(params or {}))
-    except api_errors() as exc:
-        raise ApplyError(f"{failure}: {exc}" if failure else str(exc)) from exc
+    retries = 0
+    while True:
+        try:
+            result = getattr(api(path), method.lower())(**(params or {}))
+            break
+        except api_errors() as exc:
+            holder = _lock_holder(exc)
+            config = _guest_config(path)
+            if holder is None or config is None or retries >= MAX_LOCK_RETRIES:
+                raise ApplyError(f"{failure}: {exc}" if failure else str(exc)) from exc
+            retries += 1
+            log.info("%s is locked (%s); waiting for the lock to go, then trying again", config, holder)
+            _wait_for_unlock(api, config, path, timing)
     if is_upid(result):
         wait_for_task(api, result, timing)
     return result
+
+
+def _lock_holder(exc: Exception) -> str | None:
+    """What holds the lock, from a refusal of the form ``CT is locked (backup)``; None for any other error."""
+    found = _LOCKED.search(str(exc))
+    return found.group(1) if found else None
+
+
+def _guest_config(path: str) -> str | None:
+    """The config path of the guest a call is about, or None for a call that is not about one guest."""
+    found = _GUEST_PATH.match(path)
+    return f"{found.group(1)}/config" if found else None
+
+
+def _wait_for_unlock(api: Api, config: str, path: str, timing: Timing) -> None:
+    """Wait until the guest's config no longer carries a ``lock``; ApplyError if it still does after the timeout."""
+
+    def look() -> str | None:
+        try:
+            return api(config).get().get("lock") or None
+        except api_errors() as exc:
+            raise ApplyError(f"cannot read the lock of {config}: {exc}") from exc
+
+    wait_until(
+        look,
+        timeout=timing.lock_timeout,
+        timing=timing,
+        timed_out=lambda holder: (
+            f"{config} is still locked ({holder}) after {timing.lock_timeout:g} s; the call to {path} was not made"
+        ),
+    )
 
 
 def wait_until(

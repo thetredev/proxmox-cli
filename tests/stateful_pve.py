@@ -15,6 +15,8 @@ move the config digest as Proxmox does, and roll back to it.
 """
 
 import copy
+import hashlib
+import json
 import re
 from typing import Any
 
@@ -67,7 +69,10 @@ class StatefulApi(FakeApi):
         except ResourceException:
             self.requests.append((method, path, params))  # the call was made, and refused
             raise
-        return super().request(method, path, params)
+        answer = super().request(method, path, params)
+        if method == "GET" and _FIREWALL.fullmatch(path):
+            return _with_digests(answer)
+        return answer
 
     def _before(self, method: str, path: str, params: dict[str, Any]) -> None:
         create_path, firewall_path = _CREATE.fullmatch(path), _FIREWALL.fullmatch(path)
@@ -406,6 +411,8 @@ class StatefulApi(FakeApi):
         store = f"{base}/firewall/{what}"
         if store not in self.responses:
             raise ResourceException(500, "Internal Server Error", f"{base}/config does not exist")
+        if "digest" in params:  # a write of an object carries the digest it was planned against (Proxmox's lock)
+            self._check_firewall_digest(what, store, rest, params["digest"])
         if what == "options":
             options = self.responses[store]
             for key, value in params.items():
@@ -420,6 +427,25 @@ class StatefulApi(FakeApi):
             self._write_alias(method, store, rest, params)
         else:
             self._write_ipset(method, store, rest, params)
+
+    def _check_firewall_digest(self, what: str, store: str, rest: str | None, digest: Any) -> None:
+        """Refuse a write whose digest is not the object's: the object changed since it was read."""
+        current = self.responses[store] if what == "options" else None
+        if what == "rules" and rest is not None and int(rest) < len(self.responses[store]):
+            current = self.responses[store][int(rest)]
+        elif what == "aliases" and rest is not None:
+            current = next((alias for alias in self.responses[store] if alias["name"] == rest), None)
+        elif what == "ipset" and rest is not None:
+            name, _, cidr = rest.partition("/")
+            if not cidr:
+                current = next((item for item in self.responses[store] if item["name"] == name), None)
+            else:
+                entries = self.responses.get(f"{store}/{name}") or []
+                current = next((entry for entry in entries if entry["cidr"] == cidr), None)
+        if current is not None and str(digest) != _digest(current):
+            raise ResourceException(
+                500, "Internal Server Error", "detected modified configuration - file changed by other user? Try again."
+            )
 
     def _write_rule(self, method: str, store: str, rest: str | None, params: dict[str, Any]) -> None:
         rules: list[dict[str, Any]] = self.responses[store]
@@ -489,6 +515,21 @@ class StatefulApi(FakeApi):
             entries.remove(entry)
         else:
             entry.update(params)
+
+
+def _digest(item: dict[str, Any]) -> str:
+    """Proxmox's digest of a firewall object: of its content, not of its place (the position of a rule, say)."""
+    content = {key: value for key, value in item.items() if key not in ("digest", "pos")}
+    return hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:40]
+
+
+def _with_digests(answer: Any) -> Any:
+    """A firewall read as Proxmox answers it: each object (or each item of a list) carries its digest."""
+    if isinstance(answer, list):
+        return [{**item, "digest": _digest(item)} if isinstance(item, dict) else item for item in answer]
+    if isinstance(answer, dict):
+        return {**answer, "digest": _digest(answer)}
+    return answer
 
 
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4, "": 1}

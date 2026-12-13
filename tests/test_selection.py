@@ -437,7 +437,7 @@ def test_selecting_a_block_item_or_option_makes_exactly_its_steps():
     ]
     net1 = step_summary(selected_plan("network.net1"))
     assert net1[0][2]["net1"] == "name=eth1,bridge=vmbr1,firewall=1,ip=dhcp,ip6=dhcp" and len(net1) == 1
-    assert step_summary(selected_plan("firewall.enable")) == [("PUT", "firewall/options", {"enable": 1})]
+    assert step_summary(selected_plan("firewall.enable")) == [("PUT", "firewall/options", {"enable": 1, "digest": "x"})]
     assert [step[1] for step in step_summary(selected_plan("firewall.rule"))] == [
         "firewall/rules/3",
         "firewall/rules",

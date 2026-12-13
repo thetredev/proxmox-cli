@@ -223,6 +223,7 @@ def update_steps(
     *,
     api_digest: str | None,
     destroy_volumes: bool = False,
+    firewall_digests: Mapping[str, Any] | None = None,
 ) -> list[Step]:
     """The calls that bring an existing VM (and its firewall) to the configured state.
 
@@ -248,7 +249,13 @@ def update_steps(
             if change.path.startswith("firewall.") and "[" not in change.path
         }
         steps.extend(
-            firewall_steps(guest_path(node, KIND_VM, vmid, "firewall"), desired, current.get("firewall", {}), options)
+            firewall_steps(
+                guest_path(node, KIND_VM, vmid, "firewall"),
+                desired,
+                current.get("firewall", {}),
+                options,
+                firewall_digests,
+            )
         )
     return steps
 

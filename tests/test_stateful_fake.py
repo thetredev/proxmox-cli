@@ -2,22 +2,24 @@
 
 import copy
 from pathlib import Path
+from typing import Any
 
 import pytest
 from proxmoxer import ResourceException
 
-from fake_pve import alma_responses, alma_shell, debian_responses
+from fake_pve import FakeShell, alma_responses, alma_shell, debian_responses
 from hcl_helpers import parse
 from plan_samples import NOW
 from proxmox.apply import apply_plan
+from proxmox.ct import load_ct_config
 from proxmox.ct_state import Guest, PveReader
 from proxmox.destroy import destroy_ct
 from proxmox.plan import build_plan
 from proxmox.power import power_ct, start_ct, stop_ct
 from proxmox.snapshot import SnapshotOptions, Snapshots
 from proxmox.tasks import ApplyError, Timing
-from samples import ALMALINUX_SAMPLE
-from stateful_pve import StatefulApi
+from samples import ALMALINUX_SAMPLE, FULL_CT
+from stateful_pve import StatefulApi, full_node_responses
 
 SAMPLE = Path(ALMALINUX_SAMPLE).read_text(encoding="utf-8")
 CT = "nodes/pve/lxc/100"
@@ -129,16 +131,55 @@ def test_a_locked_guest_refuses_every_change_and_keeps_its_state():
     assert api.writes[0][:2] == ("PUT", f"{CT}/config")
 
 
-def test_an_apply_to_a_locked_guest_fails_before_it_changes_anything():
+class ManualClock:
+    """Time that moves only when something sleeps, so a wait of an apply takes no real time."""
+
+    def __init__(self, on_sleep=None) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(self)
+
+    def timing(self) -> Timing:
+        return Timing(sleep=self.sleep, monotonic=self.monotonic)
+
+
+def test_an_apply_to_a_locked_guest_waits_for_the_lock_then_fails_before_it_changes_anything():
     api = StatefulApi(alma_responses())
     plan = plan_for(api, SAMPLE.replace("dedicated = 512", "dedicated = 1024", 1))
     api.responses[f"{CT}/config"]["lock"] = "backup"
     before = copy.deepcopy(api.responses[f"{CT}/config"])
+    clock = ManualClock()
 
-    with pytest.raises(ApplyError, match=r"CT is locked \(backup\)"):
-        apply_to(api, plan)
+    with pytest.raises(ApplyError, match=r"still locked \(backup\) after 600 s; the call to .* was not made"):
+        apply_to(api, plan, timing=clock.timing())
 
     assert api.responses[f"{CT}/config"] == before
+    assert clock.now >= 600 and len(clock.sleeps) > 1  # it looked, and waited, until the lock's timeout
+
+
+def test_an_apply_waits_for_a_lock_that_goes_and_then_makes_its_change():
+    api = StatefulApi(alma_responses())
+    text = SAMPLE.replace("dedicated = 512", "dedicated = 1024", 1)
+    plan = plan_for(api, text)
+    api.responses[f"{CT}/config"]["lock"] = "backup"
+
+    def unlock_after_two_looks(clock: ManualClock) -> None:
+        if len(clock.sleeps) == 2:
+            del api.responses[f"{CT}/config"]["lock"]
+
+    result = apply_to(api, plan, timing=ManualClock(unlock_after_two_looks).timing())
+
+    assert result[0].remaining == [] and api.responses[f"{CT}/config"]["memory"] == 1024
+    assert plan_for(api, text).changes == []
 
 
 # --- tasks -----------------------------------------------------------------------------
@@ -278,7 +319,7 @@ def plan_for(api: StatefulApi, text: str):
     )
 
 
-def apply_to(api: StatefulApi, plan, snapshots: Snapshots | None = None):
+def apply_to(api: StatefulApi, plan, snapshots: Snapshots | None = None, timing: Timing | None = None):
     sleeps: list[float] = []
     result = apply_plan(
         plan,
@@ -286,7 +327,7 @@ def apply_to(api: StatefulApi, plan, snapshots: Snapshots | None = None):
         force=False,
         confirm=lambda guest: True,
         progress=lambda text: None,
-        timing=Timing(sleep=sleeps.append),
+        timing=timing or Timing(sleep=sleeps.append),
         shell=alma_shell(),
         snapshots=snapshots,
     )
@@ -585,3 +626,160 @@ def test_destroying_a_vm_removes_it_too():
     destroy_ct(api, guest_of(api, 200), prune=False, progress=quiet, timing=TIMING, kind="qemu")
 
     assert api.responses["cluster/resources"] == [] and "nodes/pve/qemu/200/config" not in api.responses
+
+
+# --- the digests of the firewall's objects -----------------------------------------------
+
+FULL = "nodes/pve/lxc/205"  # the CT of tests/ct/snippet.hcl, which has aliases, IP sets and rules
+ALIAS = "lan"  # its alias, with the comment "LAN"
+
+
+def full_ct_applied() -> tuple[StatefulApi, FakeShell]:
+    shell = FakeShell()
+    api = StatefulApi(full_node_responses(), shell=shell)
+    created = build_plan(load_ct_config(_write_text("created.hcl", FULL_CT)), PveReader(api, shell), **PLAN_OPTIONS)
+    apply_plan(
+        created,
+        api,
+        force=False,
+        confirm=lambda g: True,
+        progress=lambda t: None,
+        timing=Timing(sleep=lambda s: None),
+        shell=shell,
+    )
+    return api, shell
+
+
+PLAN_OPTIONS: dict[str, Any] = {
+    "config_path": "ct.hcl",
+    "config_sha256": "sha256-of-the-file",
+    "confirm": lambda guest: True,
+    "now": NOW,
+}
+
+
+def _write_text(name: str, text: str) -> Path:
+    path = Path(name)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def plan_full(api: StatefulApi, shell: FakeShell, text: str):
+    return build_plan(load_ct_config(_write_text("ct.hcl", text)), PveReader(api, shell), **PLAN_OPTIONS)
+
+
+def firewall_text() -> str:
+    """The snippet with the comment of its alias changed."""
+    return FULL_CT.replace('comment = "LAN"', 'comment = "office"', 1)
+
+
+def alias_named(api: StatefulApi, name: str) -> dict[str, Any]:
+    return next(alias for alias in api(f"{FULL}/firewall/aliases").get() if alias["name"].lower() == name)
+
+
+class ChangedBeforeTheFirewallWrite(StatefulApi):
+    """Somebody else changes the alias after the drift check and before the apply writes it (no digest is used)."""
+
+    changed = False
+
+    def _before(self, method: str, path: str, params: dict[str, Any]) -> None:
+        if method != "GET" and "/firewall/aliases/" in path and not self.changed:
+            self.changed = True
+            stored = self.responses[f"{FULL}/firewall/aliases"]  # the stored object, not a digest-carrying copy
+            next(alias for alias in stored if alias["name"] == ALIAS)["comment"] = "by somebody else"
+        super()._before(method, path, params)
+
+
+def test_the_firewall_reads_carry_the_digests_proxmox_answers():
+    api, _ = full_ct_applied()
+
+    assert api(f"{FULL}/firewall/options").get()["digest"]
+    assert all(rule["digest"] for rule in api(f"{FULL}/firewall/rules").get())
+    assert all(alias["digest"] for alias in api(f"{FULL}/firewall/aliases").get())
+
+
+def test_a_firewall_digest_changes_with_the_object_and_not_with_its_position():
+    api, _ = full_ct_applied()
+    before = alias_named(api, ALIAS)["digest"]
+
+    api(f"{FULL}/firewall/aliases/{ALIAS}").put(comment="changed", digest=before)
+    after = alias_named(api, ALIAS)["digest"]
+
+    assert after != before
+
+
+def test_a_plan_of_a_firewall_change_carries_the_digest_of_the_object_it_writes():
+    api, shell = full_ct_applied()
+    plan = plan_full(api, shell, firewall_text())
+
+    alias_step = next(step for step in plan.steps if step.method == "PUT" and "/aliases/" in step.path)
+
+    assert alias_step.params["digest"] == alias_named(api, ALIAS)["digest"]
+
+
+def test_a_write_with_a_digest_that_is_no_longer_the_objects_is_refused_and_changes_nothing():
+    api, _ = full_ct_applied()
+    stale = alias_named(api, ALIAS)["digest"]
+    api(f"{FULL}/firewall/aliases/{ALIAS}").put(comment="changed by somebody", digest=stale)
+
+    with pytest.raises(ResourceException, match="detected modified configuration"):
+        api(f"{FULL}/firewall/aliases/{ALIAS}").put(comment="stale", digest=stale)
+    with pytest.raises(ResourceException, match="detected modified configuration"):
+        api(f"{FULL}/firewall/options").put(enable=0, digest="0" * 40)
+
+    assert alias_named(api, ALIAS)["comment"] == "changed by somebody"
+
+
+def test_an_apply_is_refused_at_a_firewall_object_changed_after_the_drift_check_and_changes_nothing_else():
+    shell = FakeShell()
+    api = ChangedBeforeTheFirewallWrite(full_node_responses(), shell=shell)
+    apply_plan(
+        plan_full(api, shell, FULL_CT),
+        api,
+        force=False,
+        confirm=lambda g: True,
+        progress=lambda t: None,
+        timing=Timing(sleep=lambda s: None),
+        shell=shell,
+    )  # create the CT first
+    plan = plan_full(api, shell, firewall_text())
+    config_before = copy.deepcopy(api.responses[f"{FULL}/config"])
+
+    with pytest.raises(ApplyError, match="detected modified configuration"):
+        apply_plan(
+            plan,
+            api,
+            force=False,
+            confirm=lambda g: True,
+            progress=lambda t: None,
+            timing=Timing(sleep=lambda s: None),
+            shell=shell,
+        )
+
+    assert alias_named(api, ALIAS)["comment"] == "by somebody else"
+    assert api.responses[f"{FULL}/config"] == config_before
+
+
+def test_firewall_writes_keep_their_planned_digest_under_snapshots_while_the_config_gets_a_fresh_one():
+    api, shell = full_ct_applied()
+    text = firewall_text().replace("dedicated = 1024", "dedicated = 2048", 1)
+    plan = plan_full(api, shell, text)
+    planned = {step.path: step.params["digest"] for step in plan.steps if "digest" in step.params}
+    assert f"{FULL}/config" in planned and f"{FULL}/firewall/aliases/{ALIAS}" in planned
+    snapshots, _ = snapshotter(api)
+
+    apply_plan(
+        plan,
+        api,
+        force=False,
+        confirm=lambda g: True,
+        progress=lambda t: None,
+        timing=Timing(sleep=lambda s: None),
+        shell=shell,
+        snapshots=snapshots,
+    )
+
+    sent = {path: params["digest"] for method, path, params in api.writes if "digest" in params}
+    assert sent[f"{FULL}/firewall/aliases/{ALIAS}"] == planned[f"{FULL}/firewall/aliases/{ALIAS}"]
+    assert sent[f"{FULL}/config"] != planned[f"{FULL}/config"]  # the snapshot moved the config's digest: fresh
+    assert plan_full(api, shell, text).changes == []

@@ -89,7 +89,7 @@ The calls that create the VM, grow imported disks, and then configure its firewa
 ### `update_steps`
 
 ```python
-def update_steps(node: str, vmid: int, desired: Mapping[str, Any], current: Mapping[str, Any], slots: Any, changes: list[Change], *, api_digest: str | None, destroy_volumes: bool=False) -> list[Step]
+def update_steps(node: str, vmid: int, desired: Mapping[str, Any], current: Mapping[str, Any], slots: Any, changes: list[Change], *, api_digest: str | None, destroy_volumes: bool=False, firewall_digests: Mapping[str, Any] | None=None) -> list[Step]
 ```
 
 The calls that bring an existing VM (and its firewall) to the configured state.

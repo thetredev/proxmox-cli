@@ -123,7 +123,7 @@ written into the CT's config file. `force`: there is a device change to make.
 ### `update_steps`
 
 ```python
-def update_steps(node: str, vmid: int, desired: Mapping[str, Any], current: Mapping[str, Any], slots: Slots, changes: list[Change], *, api_digest: str | None, destroy_volumes: bool=False) -> list[Step]
+def update_steps(node: str, vmid: int, desired: Mapping[str, Any], current: Mapping[str, Any], slots: Slots, changes: list[Change], *, api_digest: str | None, destroy_volumes: bool=False, firewall_digests: Mapping[str, Any] | None=None) -> list[Step]
 ```
 
 The calls that bring an existing CT (and its firewall) to the configured state.

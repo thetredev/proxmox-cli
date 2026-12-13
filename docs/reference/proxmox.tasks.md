@@ -19,6 +19,8 @@ Every wait takes a `Timing`: the clock and the pause are injectable, so tests ne
 - `DEFAULT_POLL_INTERVAL`
 - `FIRST_POLL_INTERVAL`
 - `MAX_POLL_ERRORS`
+- `DEFAULT_LOCK_TIMEOUT`
+- `MAX_LOCK_RETRIES`
 - `DEFAULT_TIMING`
 
 ## Public
@@ -77,6 +79,7 @@ How long to wait and how: the clock and the pause are injectable (tests never sl
 
 - `task_timeout: float`
 - `poll_interval: float`
+- `lock_timeout: float`
 - `sleep: Callable[[float], None]`
 - `monotonic: Callable[[], float]`
 
@@ -112,8 +115,10 @@ def run_task(api: Api, method: str, path: str, params: dict[str, Any] | None=Non
 
 Call `method path` and, if that starts a task, wait until it has finished.
 
-API errors become an ApplyError that starts with `failure` (`"booting CT 100 failed"`),
-if given.
+A call that Proxmox refuses because the guest is locked (a backup or another snapshot runs) is made again once
+the lock is gone, up to `MAX_LOCK_RETRIES` times. Proxmox refuses such a call before it does anything, so
+repeating it cannot repeat a change. API errors become an ApplyError that starts with `failure`
+(`"booting CT 100 failed"`), if given.
 
 ### `wait_until`
 
@@ -138,6 +143,30 @@ A look that fails for a moment (no answer, a server error) is repeated: up to `M
 row, within the timeout. The task itself goes on whatever happens to the looks, so giving up says so.
 
 ## Internal
+
+### `_lock_holder`
+
+```python
+def _lock_holder(exc: Exception) -> str | None
+```
+
+What holds the lock, from a refusal of the form `CT is locked (backup)`; None for any other error.
+
+### `_guest_config`
+
+```python
+def _guest_config(path: str) -> str | None
+```
+
+The config path of the guest a call is about, or None for a call that is not about one guest.
+
+### `_wait_for_unlock`
+
+```python
+def _wait_for_unlock(api: Api, config: str, path: str, timing: Timing) -> None
+```
+
+Wait until the guest's config no longer carries a `lock`; ApplyError if it still does after the timeout.
 
 ### `_task_log_tail`
 

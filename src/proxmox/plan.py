@@ -235,6 +235,7 @@ def _plan_update(
         changes,
         api_digest=current.api_digest,
         destroy_volumes=destroy_volumes,
+        firewall_digests=current.firewall_digests,
     )
     return Plan(
         action=ACTION_UPDATE if changes else ACTION_NONE,
