@@ -58,6 +58,11 @@ Nothing was run beyond one in-process probe for finding 1 (deleted afterwards). 
 - `pve._pin_fingerprint` uses proxmoxer's private `api._store`; an upgrade could silently drop fingerprint pinning.
 - The plan file header's format version is not covered by the HMAC (harmless today; the payload has its own version).
 
+### 6. Credentials committed in `.gitlab-ci.yml` (high; found in the documentation pass)
+- The commented-out `.test` job (lines 97-170) contains `PROXMOX_E2E_SSH_PRIVKEY_BASE64` (a base64 OpenSSH private key; it decodes to `-----BEGIN OPENSSH PRIVATE KEY-----`) and `PROXMOX_E2E_TOKEN_VALUE` (a 36-character API token value), at lines 111 and 107. They were added in commit `d02e26d` (2026-12-10), and the repository has remotes on gitlab.com (`main`, `develop`), so they are in the shared history. The values are not repeated in this document.
+- They look like credentials of the disposable end-to-end lab (`PROXMOX_E2E_*`, image `/var/lib/pve-lab/pve.qcow2`), which limits the damage, but AGENTS.md says "Never commit credentials, API tokens, host secrets ...", a comment is still in git history, and `.gitlab-ci.yml` is shipped in the sdist (DP1).
+- Fix: treat both as exposed: revoke the lab token and remove the key from the lab's `authorized_keys`, create new ones, and keep them only as masked, protected CI/CD variables. Delete the lines from the file. Rewrite history only if the repository is, or may become, public (rotation is the part that matters). Add a secret scanner (gitleaks or trufflehog) as a pre-commit hook and a CI job.
+
 ### What held up
 - Plan files: mode 0600, atomic write, HMAC with constant-time compare, size cap, kind check.
 - Remote commands use `shlex.join`; scripts go on stdin; SSH host keys strict; key from the agent.
@@ -70,6 +75,7 @@ Each fix needs tests, README / `configs/ct.hcl` / AGENTS.md updates and `gen/gen
 - [ ] 3 TLS origin rule
 - [ ] 4 secret sources
 - [ ] 5 smaller items
+- [ ] 6 revoke and rotate the lab credentials, remove them from `.gitlab-ci.yml`, add a secret scan
 
 ## Correctness and convergence pass (done)
 
@@ -524,5 +530,71 @@ Reviewed by reading: `ct_validation.render_script` and the bootstrap command bui
 - [ ] H6 keep in mind when writing the README warning for bootstrap variables
 
 
+## Documentation accuracy pass (done)
+
+What counts: `AGENTS.md`, `README.md`, `configs/ct.hcl` and `configs/vm.hcl`, the `--help` text of every command (the manual pages are generated from it), docstrings, comments, and messages that name commands.
+Method (read-only; the checking scripts were temporary and are removed):
+- Every file, directory and module name in backticks in `AGENTS.md` and `README.md` exists (the module table lists exactly the modules on disk); every dotted identifier and constant in `AGENTS.md` exists in the source; every link and anchor in the four documents resolves.
+- Numeric claims: `DEFAULT_WAIT_TIMEOUT` 10, `INTERNET_TIMEOUT` 300, `SOFTWARE_BOOT_TIMEOUT` 900, `SOFTWARE_SHUTDOWN_TIMEOUT` 300, `SOFTWARE_MAX_CPUS` 8, `END_TO_END_COVERAGE` 80, the 2 second poll interval, the 1800 s script timeout, the defaults and ranges in `configs/ct.hcl` / `vm.hcl` (CPU, memory, tty, ...), and `--wait-timeout` / `--timeout` / `--ping` / `--snapshots` defaults in the help text all match the code.
+- `AGENTS.md` claims about the tool chain were run: `ruff check`, `ruff format --check` and `ty check` pass; `uv run pytest` gives 4,291 passed, 166 skipped and 100.00 % total coverage (gate 98).
+- CLI: every `--option` the README names that is not a parser option belongs to another tool (`pveum`, `pyinfra`, `systemctl`); every command it names exists; the commands and options that messages in `src/` name exist.
+- Double-backtick names in all docstrings and comments of `src/`: the 28 that are not defined anywhere are patterns or shell words (`devN`, `unusedN`, `sha256sum`, ...), not stale references. No `TODO` / `FIXME` / "no longer" in the code (only in `.gitlab-ci.yml`).
+Not checked: the generated reference under `docs/` and the manual pages beyond the staleness tests (they come from the same help text, so they carry DA4); the e2e-only coverage figure (80.14 %) in `AGENTS.md`, which needs the lab.
+
+Overall: identifiers, paths, numbers and links are accurate to a degree that is unusual. The gaps are in what the text *promises* (DA2-DA3), in a few stale or inconsistent statements (DA4-DA6) and in what is missing (DA7).
+
+### DA1. See security finding 6 (committed credentials in `.gitlab-ci.yml`)
+
+### DA2. `AGENTS.md` describes CI jobs that do not exist (medium-low)
+- It says CI "runs two jobs ... `lint` ... and `test` (`uv run pytest`)" and "`pages` job". The file has `lint`, `unit-tests-and-docs` (which also builds the documentation and the coverage artifacts) and `pages:public` (extends `.pages`).
+- It names the `docker/` files as "the `.test` job of `.gitlab-ci.yml`" and "keep it in step with the job"; that job is commented out, so nothing keeps it in step.
+- The line "`ruff` rules: E,F,W,I,B,UP,SIM,RUF,PL,S,T20" leaves out `D100-D107`, which `pyproject.toml` selects and the same file relies on elsewhere.
+- Fix: state the real job names and that the e2e job is disabled (or re-enable it); add the D rules.
+
+### DA3. Security and robustness wording promises more than the code does (medium)
+Until the fixes land, the text should say what is true (or the code should be fixed first):
+- README "Diff files": "every step must be an API call this tool makes, on this CT, with parameters it sets" and AGENTS.md "`apply._validate_steps` restricts methods, paths and parameters": only the parameter *names* and types are checked, not the values (security finding 1). AGENTS.md also says `--trust-plan` "skips only the signature", which is literally true but suggests the rest protects the node.
+- README feature list: "Safe by default: ... secrets never printed" (findings 2 and H1 show where they can be) and "verified TLS" (a `.env` can turn it off, finding 3).
+- AGENTS.md "Error handling": "Raise one of the user-facing errors ... instead of letting a raw exception escape". R4, H3 and H5 are raw exceptions that do escape.
+- AGENTS.md "every command has a timeout" is true for SSH commands only: API calls have proxmoxer's fixed 5 s (R1) and pyinfra none (R7). The README has no word about the API timeout.
+- `ct.hcl` documents `includes` as "pull in other files" without saying that any path, also absolute or `..`, is read (H1).
+
+### DA4. Rollback guidance for VMs is inconsistent (low-medium; generated text, so it is also in the man pages)
+- `--snapshots` help (`cli/parser.py` line 320) says that for a VM the snapshot of a failed change is kept "to roll back to (in the Proxmox web interface)". `vm rollback` exists, and `vm snapshot --help` says "`vm rollback` goes back to it".
+- `Snapshots.report_kept` prints `proxmox ct rollback <id> --snapshot ...` for every kind (D3); the module docstring of `snapshot.py` also names only `ct rollback`.
+- Fix: one place (`GuestKind.command`) for all three; then run `gen/genall.sh` so the man pages follow.
+
+### DA5. The README short-option table is incomplete (low)
+- It covers `validate`, `plan`, `apply`, `configure` and `destroy` of the CT. 27 other short options are not in it: `list -j`, `show` / `import -u -d` (and `import -o`), `snapshot -n -m`, `rollback -s`, `diff -l`, `init -n`, and the same families for every `vm` command (`vm plan -i -o`, `vm apply -b`, `vm destroy -i`, ...). The help text shows them all, so only the table is behind.
+- Fix: add the missing rows (or generate the table from the parser, like the man pages).
+
+### DA6. Small inaccuracies (low)
+- `ct import` help says the default file is `HOSTNAME.hcl`; when the name is not file-safe the file is `ct-<id>.hcl` (`vm-<id>.hcl`).
+- "Never overwrites" (`ct import`, `init`) is a check-then-write (R5), not a guarantee.
+- `ssh.py` says the host key must be in `~/.ssh/known_hosts`; paramiko's `load_system_host_keys` also reads the system-wide file.
+- `apply.py` says "The steps are plain Proxmox API calls", but SSH and destroy steps exist (and are described further down).
+
+### DA7. Behaviour that is documented nowhere (low-medium)
+- The 5 second API timeout (R1), what happens on SIGTERM / SIGHUP (R2), what a timed-out bootstrap script leaves on the node (R3), the lack of any lock between two runs on one guest (K8), and that a signed plan does not expire (PF6).
+- Where a plan applied from another directory cannot find its configuration file (PF5), and that a plan must be applied by the same version that made it (PF7).
+- Fix: a short "Limits and guarantees" section in the README, fed from this plan as each item is fixed or accepted.
+
+### What held up
+- `AGENTS.md` module table, identifiers, constants and file references are exact; a module added later without a table entry is the only failure mode, and nothing is missing today.
+- `README.md` and the `.hcl` references: links, anchors, defaults, ranges and examples (the examples are also parsed by the tests) are exact.
+- Help text: defaults match the parser, `-h` is documented once per command, and the staleness tests keep the man pages equal to the help.
+- Docstrings: every public module, class, function and method has one (`ruff D100-D107` clean); none refers to a name that no longer exists.
+- The documented tool chain claims (lint, types, 100 % coverage, gate 98) are true.
+
+### Fix checklist (not started)
+- [ ] DA1 see security finding 6 (do first)
+- [ ] DA2 CI paragraph and ruff rule list in `AGENTS.md`
+- [ ] DA3 reword the promises, or fix the code, per item
+- [ ] DA4 one source for the rollback command; `gen/genall.sh`
+- [ ] DA5 complete the short-option table
+- [ ] DA6 four small corrections
+- [ ] DA7 "Limits and guarantees" section
+
+
 ## Still to analyse
-Documentation accuracy, performance, memory.
+Performance, memory.
